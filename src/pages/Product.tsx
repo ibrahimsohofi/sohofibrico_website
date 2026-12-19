@@ -1,0 +1,351 @@
+import { ArrowRight, Banknote, ChevronRight, MessageCircle, ShoppingBag, Store, Truck } from "lucide-react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { Price, QtyStepper, SectionHead } from "../components/Primitives";
+import { ProductGrid } from "../components/ProductCard";
+import { Barcode, ProductVisual } from "../components/ProductVisual";
+import { aisleStyle, aisleVars, productSpec, productSwatch } from "../lib/catalogUi";
+import { useDocumentTitle, useShop } from "../lib/context";
+import { type Product, isLowStock, lineLimit, money, normalize, reference, whatsappUrl } from "../lib/shop";
+
+const COLOUR_WORD = /\b(NOIR|BLANC|ROUGE|BLEU|VERT|JAUNE|GRIS|MARRON|ORANGE|DORE|OR|ARGENT|CHROME|INOX|BEIGE)\w*/i;
+
+export function ProductPage() {
+  const { t, fill, productId, products, loading, catalogError, retryCatalog, productName, goCatalog, nav } = useShop();
+  const product = useMemo(() => products.find((p) => p.id === productId), [products, productId]);
+  useDocumentTitle(
+    product ? fill(t.titleProduct, { name: productName(product) }) : loading ? t.titleCatalog : t.titleNotFound,
+  );
+
+  if (loading) return <ProductSkeleton />;
+  if (!product) {
+    return (
+      <div className="shell product-missing">
+        <div className="empty-shelf">
+          <div className="empty-label" aria-hidden="true">
+            <span className="empty-label-band">
+              <span>SB</span>
+              <span>{productId ? reference(productId) : "—"}</span>
+            </span>
+            <b>404</b>
+            <Barcode id={productId || 404} />
+          </div>
+          <h1>{catalogError ? t.catalogUnavailable : t.notFound}</h1>
+          <p>{t.notFoundText}</p>
+          <div className="empty-actions">
+            {catalogError && (
+              <button type="button" className="btn btn-ink" onClick={retryCatalog}>
+                {t.retryCatalog}
+              </button>
+            )}
+            <button type="button" className="btn btn-primary" onClick={() => goCatalog()}>
+              {t.browse}
+              <ArrowRight size={17} className="flip-rtl" />
+            </button>
+            <button type="button" className="btn btn-ghost" onClick={() => nav("home")}>
+              {t.backHome}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+  return <ProductDetail p={product} />;
+}
+
+function ProductSkeleton() {
+  return (
+    <div className="shell product" aria-busy="true">
+      <span className="skeleton line short crumbs-skeleton" />
+      <div className="product-grid">
+        <span className="skeleton product-frame is-skeleton" />
+        <div className="product-info">
+          <span className="skeleton line short" />
+          <span className="skeleton line title-skeleton" />
+          <span className="skeleton line half" />
+          <span className="skeleton line price-skeleton" />
+          <span className="skeleton line" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ProductDetail({ p }: { p: Product }) {
+  const {
+    t,
+    fill,
+    lang,
+    products,
+    settings,
+    viewed,
+    markViewed,
+    addToCart,
+    quantityOf,
+    productName,
+    categoryLabel,
+    unitLabel,
+    goCatalog,
+    nav,
+  } = useShop();
+  const [qty, setQty] = useState(1);
+  useEffect(() => {
+    markViewed(p.id);
+  }, [p.id, markViewed]);
+
+  const name = productName(p);
+  const aisle = aisleStyle(p.category_id);
+  const AisleIcon = aisle.icon;
+  const limit = lineLimit(p, settings);
+  const inCart = quantityOf(p.id);
+  const remaining = Math.max(0, limit - inCart);
+  const out = p.stock < 1;
+  const low = isLowStock(p);
+  const quantity = Math.min(qty, Math.max(1, remaining));
+  const spec = productSpec(p.name);
+  const swatch = productSwatch(p.name);
+  const colourWord = swatch ? p.name.match(COLOUR_WORD)?.[0] || "" : "";
+  const description = (lang === "ar" ? p.description_ar || p.description : p.description) || t.productInfo;
+  const stockText = out ? t.unavailable : low ? fill(t.lowStock, { count: p.stock }) : t.available;
+  const stockClass = out ? " out" : low ? " low" : "";
+
+  // Same aisle first; products sharing the first word of the name ("ENDUIT …") rank highest.
+  const related = useMemo(() => {
+    const first = normalize(p.name).split(" ")[0] || "";
+    return products
+      .filter((x) => x.id !== p.id && x.category_id === p.category_id)
+      .map((x) => ({ x, same: first.length > 2 && normalize(x.name).split(" ")[0] === first ? 1 : 0 }))
+      .sort(
+        (a, b) =>
+          b.same - a.same ||
+          Number(b.x.stock > 0) - Number(a.x.stock > 0) ||
+          (b.x.sold || 0) - (a.x.sold || 0),
+      )
+      .slice(0, 8)
+      .map((r) => r.x);
+  }, [products, p]);
+
+  const recent = useMemo(() => {
+    const byId = new Map(products.map((x) => [x.id, x]));
+    return viewed
+      .filter((id) => id !== p.id)
+      .map((id) => byId.get(id))
+      .filter((x): x is Product => !!x)
+      .slice(0, 4);
+  }, [viewed, products, p.id]);
+
+  const wa = whatsappUrl(fill(t.whatsappProduct, { name: p.name, price: money(p.price), ref: reference(p.id) }));
+  const add = () => {
+    if (addToCart(p, quantity) > 0) setQty(1);
+  };
+  const labels = { increase: t.increase, decrease: t.decrease, qty: t.qty };
+
+  const specRows: { key: string; label: string; value: ReactNode }[] = [
+    { key: "ref", label: t.reference, value: reference(p.id) },
+    { key: "cat", label: t.category, value: categoryLabel(p.category_id) },
+    ...(spec ? [{ key: "format", label: t.format, value: spec }] : []),
+    ...(swatch
+      ? [
+          {
+            key: "colour",
+            label: t.colour,
+            value: (
+              <>
+                <span className="spec-swatch" style={{ background: swatch }} />
+                {colourWord}
+              </>
+            ),
+          },
+        ]
+      : []),
+    { key: "unit", label: t.unit, value: unitLabel(p.unit) },
+    { key: "stock", label: t.availability, value: <span className={`spec-stock${stockClass}`}>{stockText}</span> },
+  ];
+
+  const cartNote =
+    inCart > 0
+      ? `${fill(t.inCartCount, { count: inCart })} ${remaining > 0 ? fill(t.remainingToAdd, { count: remaining }) : t.maxReached}`
+      : fill(t.lineMax, { count: limit });
+
+  return (
+    <article className="product" style={aisleVars(p.category_id)}>
+      <div className="shell">
+        <nav className="crumbs" aria-label={t.mainNav}>
+          <button type="button" onClick={() => nav("home")}>
+            {t.home}
+          </button>
+          <ChevronRight size={12} className="flip-rtl" />
+          <button type="button" onClick={() => goCatalog()}>
+            {t.catalogue}
+          </button>
+          {p.category_id != null && (
+            <>
+              <ChevronRight size={12} className="flip-rtl" />
+              <button type="button" onClick={() => goCatalog({ category: String(p.category_id) })}>
+                {categoryLabel(p.category_id)}
+              </button>
+            </>
+          )}
+          <ChevronRight size={12} className="flip-rtl" />
+          <span aria-current="page">{name}</span>
+        </nav>
+
+        <div className="product-grid">
+          <div className="product-media">
+            <div className={`product-frame${out ? " is-out" : ""}`}>
+              <ProductVisual p={p} size="detail" />
+              <span className="product-frame-ref">{reference(p.id)}</span>
+            </div>
+            <div className="product-media-strip" aria-hidden="true">
+              <span>
+                {aisle.code} · {String(p.id).padStart(6, "0")}
+              </span>
+              <Barcode id={p.id} />
+            </div>
+          </div>
+
+          <div className="product-info">
+            <button
+              type="button"
+              className="product-aisle"
+              onClick={() => goCatalog({ category: String(p.category_id ?? "all") })}
+            >
+              <AisleIcon size={14} strokeWidth={2.4} />
+              {aisle.code} · {categoryLabel(p.category_id)}
+            </button>
+            <h1 className="product-title">{name}</h1>
+            <div className="product-ref-row">
+              <span>
+                {t.refShort} {reference(p.id)}
+              </span>
+              {spec && (
+                <span>
+                  {t.format} {spec}
+                </span>
+              )}
+              <span>{unitLabel(p.unit)}</span>
+            </div>
+
+            <div className="product-price-row">
+              <Price value={p.price} currency={t.currency} size="xl" />
+              <span className="product-unit">/ {t.perUnit}</span>
+            </div>
+            <p className={`product-stock${stockClass}`}>
+              <span className="dot" aria-hidden="true" />
+              {stockText}
+            </p>
+
+            {out ? (
+              <p className="product-out">{t.outOfStockHint}</p>
+            ) : (
+              <>
+                <div className="product-buy">
+                  <QtyStepper value={quantity} max={Math.max(1, remaining)} onChange={setQty} labels={labels} />
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-lg product-add"
+                    onClick={add}
+                    disabled={remaining < 1}
+                  >
+                    <ShoppingBag size={18} strokeWidth={2.2} />
+                    {t.add}
+                  </button>
+                </div>
+                <p className="product-cartnote">{cartNote}</p>
+              </>
+            )}
+
+            {wa && (
+              <a className="btn btn-ghost btn-block product-wa" href={wa} target="_blank" rel="noreferrer">
+                <MessageCircle size={17} />
+                {t.whatsappOrderHelp}
+              </a>
+            )}
+
+            <ul className="product-perks">
+              <li>
+                <Truck size={18} strokeWidth={2} />
+                <span>
+                  {settings ? fill(t.deliveryFrom, { fee: money(settings.delivery_fee) }) : t.deliverySub}
+                  {settings && <small>{fill(t.deliveryFreeFrom, { amount: money(settings.free_delivery_from) })}</small>}
+                </span>
+              </li>
+              {(!settings || settings.pickup_enabled) && (
+                <li>
+                  <Store size={18} strokeWidth={2} />
+                  <span>{t.pickupInfo}</span>
+                </li>
+              )}
+              <li>
+                <Banknote size={18} strokeWidth={2} />
+                <span>{t.codInfo}</span>
+              </li>
+            </ul>
+          </div>
+        </div>
+
+        <div className="product-details">
+          <section aria-labelledby="spec-title">
+            <h2 id="spec-title">{t.specSheet}</h2>
+            <dl className="spec-table">
+              {specRows.map((row) => (
+                <div key={row.key}>
+                  <dt>{row.label}</dt>
+                  <dd>{row.value}</dd>
+                </div>
+              ))}
+            </dl>
+          </section>
+          <section className="product-desc" aria-labelledby="desc-title">
+            <h2 id="desc-title">{t.description}</h2>
+            <p>{description}</p>
+            <p className="product-desc-tag">{t.madeFor}</p>
+          </section>
+        </div>
+      </div>
+
+      {related.length > 0 && (
+        <section className="section" aria-label={t.relatedTitle}>
+          <div className="shell">
+            <SectionHead
+              kicker={t.kickerRelated}
+              title={t.relatedTitle}
+              action={
+                <button
+                  type="button"
+                  className="link-arrow"
+                  onClick={() => goCatalog({ category: String(p.category_id ?? "all") })}
+                >
+                  {t.seeAll}
+                  <ArrowRight size={16} className="flip-rtl" />
+                </button>
+              }
+            />
+            <ProductGrid products={related} />
+          </div>
+        </section>
+      )}
+
+      {recent.length > 0 && (
+        <section className="section" aria-label={t.recentTitle}>
+          <div className="shell">
+            <SectionHead kicker={t.kickerRecent} title={t.recentTitle} />
+            <ProductGrid products={recent} />
+          </div>
+        </section>
+      )}
+
+      {!out && (
+        <div className="buybar">
+          <span className="buybar-name">
+            <small>{name}</small>
+            <Price value={p.price} currency={t.currency} size="sm" />
+          </span>
+          <button type="button" className="btn btn-primary" onClick={add} disabled={remaining < 1}>
+            <ShoppingBag size={17} />
+            {t.add}
+          </button>
+        </div>
+      )}
+    </article>
+  );
+}

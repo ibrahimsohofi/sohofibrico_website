@@ -1,0 +1,40 @@
+import { CartDrawer } from "./components/CartDrawer";
+import { CheckoutPanel } from "./components/CheckoutPanel";
+import { Footer } from "./components/Footer";
+import { Header } from "./components/Header";
+import { Toasts } from "./components/Toasts";
+import { useShop } from "./lib/context";
+import { CatalogPage } from "./pages/Catalog";
+import { HomePage } from "./pages/Home";
+import { OrdersPage } from "./pages/Orders";
+import { ProductPage } from "./pages/Product";
+
+/**
+ * Thin application shell: shared chrome around whichever view the shop
+ * router (in `ShopProvider`) has selected. All state lives in the context.
+ */
+export default function App() {
+  const { view, productId } = useShop();
+
+  // Keying the view remounts it on navigation, which replays the page
+  // entrance animation and resets per-product local state (quantity, etc.).
+  const viewKey = view === "product" ? `product-${productId ?? "none"}` : view;
+
+  return (
+    <div className="site">
+      <Header />
+      <main id="main" tabIndex={-1}>
+        <div className="page-view" key={viewKey}>
+          {view === "home" && <HomePage />}
+          {view === "catalog" && <CatalogPage />}
+          {view === "product" && <ProductPage />}
+          {view === "orders" && <OrdersPage />}
+        </div>
+      </main>
+      <Footer />
+      <CartDrawer />
+      <CheckoutPanel />
+      <Toasts />
+    </div>
+  );
+}
