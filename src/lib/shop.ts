@@ -1,0 +1,249 @@
+import {
+  readStoredValue,
+  removeStoredValue,
+  writeStoredValue,
+} from "./shopBrowserState.mjs";
+
+export type Product = {
+  id: number;
+  name: string;
+  name_ar?: string;
+  description?: string;
+  description_ar?: string;
+  category_id: number | null;
+  price: number;
+  stock: number;
+  min_stock?: number;
+  unit: string;
+  image?: string;
+  brand?: string;
+  sold?: number;
+  featured?: boolean;
+};
+export type Category = {
+  id: number;
+  name: string;
+  name_ar?: string;
+  description?: string;
+  description_ar?: string;
+  count: number;
+  color?: string;
+};
+export type CatalogSettings = {
+  currency: string;
+  delivery_fee: number;
+  free_delivery_from: number;
+  pickup_enabled: boolean;
+  max_quantity_per_line: number;
+};
+export type Catalog = {
+  settings: CatalogSettings;
+  categories: Category[];
+  products: Product[];
+};
+export type CartLine = { product: Product; quantity: number };
+export type Order = {
+  order_number: string;
+  status: string;
+  created_at: string;
+  delivery?: { method: string };
+  subtotal: number;
+  delivery_fee: number;
+  total: number;
+  items: {
+    product_id: number;
+    name: string;
+    quantity: number;
+    unit_price: number;
+    line_total?: number;
+  }[];
+};
+export type ServerQuote = {
+  delivery_method: string;
+  items: {
+    product_id: number;
+    product_name: string;
+    unit_price: number;
+    quantity: number;
+    line_total: number;
+  }[];
+  subtotal: number;
+  delivery_fee: number;
+  total: number;
+};
+
+export const API = (import.meta.env.VITE_SHOP_API_URL || "").replace(/\/$/, "");
+export const WHATSAPP = import.meta.env.VITE_SHOP_WHATSAPP || "";
+/** Live checkout and tracking need the storefront API; the static catalogue is browse-only. */
+export const LIVE_ORDERING = Boolean(API);
+const IMAGE_BASE = (import.meta.env.VITE_SHOP_IMAGE_BASE || API).replace(/\/$/, "");
+// Uploads are not shipped with the static catalogue. Without an image origin
+// (or an explicit "/" for same-origin uploads) skip the doomed requests and
+// show the branded fallback tile straight away.
+const IMAGES_ENABLED = Boolean(import.meta.env.VITE_SHOP_IMAGE_BASE || API);
+export const imageUrl = (image?: string) =>
+  !image
+    ? ""
+    : /^https?:\/\//i.test(image)
+      ? image
+      : IMAGES_ENABLED
+        ? `${IMAGE_BASE}/${image.replace(/^\/+/, "")}`
+        : "";
+export const money = (value: number) =>
+  new Intl.NumberFormat("fr-MA", { maximumFractionDigits: 2 }).format(value);
+export const integer = (value: number) =>
+  new Intl.NumberFormat("fr-MA", { maximumFractionDigits: 0 }).format(value);
+export const round2 = (value: number) => Math.round(value * 100) / 100;
+/** Long date + time in the shopper's language; empty string for invalid input. */
+export const formatDate = (value: string, lang: "fr" | "ar") => {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  try {
+    return new Intl.DateTimeFormat(lang === "ar" ? "ar-MA" : "fr-MA", {
+      dateStyle: "long",
+      timeStyle: "short",
+    }).format(date);
+  } catch {
+    return date.toLocaleString();
+  }
+};
+/** Unique-enough key for checkout idempotency (no crypto.randomUUID dependency). */
+export const makeKey = () =>
+  `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}-${Math.random().toString(36).slice(2, 10)}`;
+/** Copy to clipboard with a legacy fallback for iframes / insecure origins. */
+export async function copyText(text: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    try {
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      const ok = document.execCommand("copy");
+      area.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+}
+/** Replace `{key}` placeholders in a translated string. */
+export const fill = (text: string, values: Record<string, string | number>) =>
+  text.replace(/\{(\w+)\}/g, (_, key: string) => String(values[key] ?? ""));
+
+/* ---------- browser storage (local first, session as fallback) ---------- */
+const browserStorages = (): Storage[] => {
+  if (typeof window === "undefined") return [];
+  const stores: Storage[] = [];
+  try {
+    stores.push(window.localStorage);
+  } catch {
+    /* storage can be blocked by privacy settings */
+  }
+  try {
+    stores.push(window.sessionStorage);
+  } catch {
+    /* try whichever store remains available */
+  }
+  return stores;
+};
+export const stored = (key: string) => readStoredValue(key, browserStorages());
+export const store = (key: string, value: string) =>
+  writeStoredValue(key, value, browserStorages());
+export const unstore = (key: string) => removeStoredValue(key, browserStorages());
+export function storedJson<T>(key: string, fallback: T, guard: (value: unknown) => value is T): T {
+  try {
+    const value: unknown = JSON.parse(stored(key) || "null");
+    return guard(value) ? value : fallback;
+  } catch {
+    return fallback;
+  }
+}
+export const isStringArray = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((item) => typeof item === "string");
+export const isNumberArray = (value: unknown): value is number[] =>
+  Array.isArray(value) && value.every((item) => Number.isSafeInteger(item));
+
+export const STORAGE_KEYS = {
+  lang: "sohofi-lang",
+  cart: "sohofi-cart",
+  orders: "sohofi-shop-orders",
+  attempt: "sohofi-checkout-attempt",
+  viewed: "sohofi-recently-viewed",
+} as const;
+
+/* ---------- search ---------- */
+/**
+ * Lowercase, strip Latin accents and Arabic diacritics/tatweel, unify alef/yeh/teh marbuta.
+ * After NFD every accent / haraka is a separate combining mark (\p{M}); tatweel is U+0640.
+ */
+export const normalize = (value: string) =>
+  value
+    .normalize("NFD")
+    .replace(/\p{M}|\u0640/gu, "")
+    .replace(/[أإآ]/g, "ا")
+    .replace(/ى/g, "ي")
+    .replace(/ة/g, "ه")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+export const tokenize = (value: string) => normalize(value).split(" ").filter(Boolean);
+
+/* ---------- quantity rules ---------- */
+export const lineLimit = (product: Product, settings?: CatalogSettings) =>
+  Math.max(0, Math.min(product.stock, settings?.max_quantity_per_line || 200));
+/** Few units left: at or below the shop's own reorder level, and never more than 5. */
+export const isLowStock = (product: Product) =>
+  product.stock > 0 && product.stock <= Math.max(1, Math.min(5, Math.max(product.min_stock || 0, 3)));
+
+/* ---------- contact ---------- */
+/** Same rule as the API: Moroccan number -> "0XXXXXXXXX" (05/06/07/08), else null. */
+export const normalisePhone = (value: string) => {
+  let digits = value.replace(/\D/g, "");
+  if (digits.startsWith("00212")) digits = digits.slice(5);
+  else if (digits.startsWith("212")) digits = digits.slice(3);
+  if (digits.length === 9) digits = `0${digits}`;
+  return /^0[5-8]\d{8}$/.test(digits) ? digits : null;
+};
+export const isEmail = (value: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+export const whatsappUrl = (text: string) =>
+  WHATSAPP ? `https://wa.me/${WHATSAPP.replace(/\D/g, "")}?text=${encodeURIComponent(text)}` : "";
+/** Display reference shown on fallback tiles and in WhatsApp messages. */
+export const reference = (id: number) => `SB-${String(id).padStart(4, "0")}`;
+
+/* ---------- routing ---------- */
+/** Information pages: one fixed French slug each, shared by both languages. */
+export const PAGE_PATHS = {
+  about: "/a-propos",
+  contact: "/contact",
+  faq: "/faq",
+  legal: "/mentions-legales",
+  terms: "/cgv",
+  privacy: "/confidentialite",
+  returns: "/retours-garantie",
+} as const;
+export type InfoView = keyof typeof PAGE_PATHS;
+export type View = "home" | "catalog" | "product" | "orders" | InfoView | "notFound";
+const INFO_BY_PATH = new Map<string, InfoView>(
+  Object.entries(PAGE_PATHS).map(([view, path]) => [path, view as InfoView]),
+);
+export const isInfoView = (view: View): view is InfoView => view in PAGE_PATHS;
+export const viewFromPath = (rawPath: string): View => {
+  const path = rawPath.replace(/\/+$/, "").toLowerCase() || "/";
+  if (path === "/" || path === "/index.html") return "home";
+  if (path.startsWith("/produit/")) return "product";
+  if (path === "/commandes" || path.startsWith("/commandes/")) return "orders";
+  if (path === "/catalogue" || path.startsWith("/catalogue/")) return "catalog";
+  return INFO_BY_PATH.get(path) ?? "notFound";
+};
+export const ORDER_STEPS = ["pending", "confirmed", "shipped", "delivered"] as const;
+export type OrderStatus = (typeof ORDER_STEPS)[number] | "cancelled";
+export const productIdFromPath = (path: string) => {
+  const id = Number(path.split("/").filter(Boolean).pop());
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+};
