@@ -149,7 +149,7 @@ function useShopState() {
     } finally {
       setLoading(false);
     }
-  }, [fetchCatalog]);
+  }, [fetchCatalog, setCatalog]);
   useEffect(() => {
     let alive = true;
     fetchCatalog()
@@ -159,7 +159,7 @@ function useShopState() {
     return () => {
       alive = false;
     };
-  }, [fetchCatalog]);
+  }, [fetchCatalog, setCatalog]);
   const products = catalog?.products || [];
   const categories = catalog?.categories || [];
   const settings = catalog?.settings;

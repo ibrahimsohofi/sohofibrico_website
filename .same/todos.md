@@ -41,11 +41,12 @@
 - [x] chrome.css: 5-col footer, footer-link/tel/cta/legal row, menu-help; commerce.css: checkout-consent
 - [x] Faq.tsx lint (already applied in source)
 - [x] Lint clean, version 3
-- [ ] Visual check of FR/AR + mobile + dark mode (preview screenshot unavailable, ask user)
+- [x] Visual check of FR/AR + mobile + dark mode (headless Chromium screenshots of all 13 routes x {fr,ar} x {desktop 1440, mobile 390} x {light, dark}): 0 horizontal overflow on every combination, RTL correct on load, 23-step FAQ + help index, footer/mobile-menu/checkout-consent links all resolve, dark chips readable; details below
 
 ## Open
-- [ ] Check French, Arabic/RTL, mobile, and dark mode
-- [ ] Fix `bun run catalog`: `scripts/build-catalog.mjs` requires `storefront/backend/shop/catalogRules.js` (monorepo path); should be `backend/shop/catalogRules.js`
+- [x] Check French, Arabic/RTL, mobile, and dark mode
+- [x] Fix `bun run catalog`: path fixed, now defaults to the live API (`--from-api`, or `--from-sql` with a dump)
+- [ ] Fill the legal/contact blanks (`VITE_SHOP_*`) — the pages are done, the real RC/ICE/IF/patente/CNDP/phone/e-mail/address values are the owner's
 
 ## Backend + live checkout (MySQL running)
 - [x] Start MySQL: `bash backend/scripts/local-mysql.sh install|start` (works without root)
@@ -88,3 +89,21 @@
 - [x] `ErrorBoundary` + `.crash` screen (FR/AR, context-free), wrapped around `<App />` in `main.tsx`
 - [x] `@media print` in `pages.css`: only the receipt sheet prints (chrome, side cards, actions hidden)
 - [x] Verified live against local MySQL + API: order → cancel → stock back to 3, second cancel 409, wrong phone 404
+
+## Visual verification (info pages + storefront, 2026-12-27)
+Done with headless Chromium (Playwright) against the dev server, 78 screenshots kept in `.same/private/shots/` (git-ignored).
+- 13 routes × {fr, ar} × {1440 desktop, 390 mobile} × {light, dark}: every route renders, correct `document.title`, correct `lang`/`dir` (RTL on load for ar from the stored `sohofi-lang`), 0px horizontal overflow everywhere.
+- Info pages: FAQ has 23 questions in 7 subjects with search; legal docs show 14/4/7/5 "à compléter" blanks on mentions/CGV/confidentialité/contact (expected — `VITE_SHOP_*` not filled); retours & garantie and à propos have no blanks.
+- Links: footer help column + legal row (7 info routes), mobile menu help section, checkout consent (`/cgv`, `/confidentialite`) all point at real routes; no dead links, 0 page errors.
+- Language toggle switches FR↔AR in place (title + dir update, stored in localStorage) without a reload.
+- Dark mode: info chips, legal doc cards and FAQ sections all readable; shelf labels stay light by design.
+- 404 page renders with the unknown path shown and quick links; `document.title` = "Page introuvable".
+- Images: after `images_available=false` from the API, a 24-card catalogue page fires **0** `/uploads` requests and renders 24 shelf-label tiles (no 404 spam).
+
+## Launch-readiness pass 2 (after the user's prioritised list)
+- [x] P0-01 images: API reports `settings.images_available` (from whether `SHOP_UPLOADS_DIR` exists; `SHOP_IMAGES_AVAILABLE` overrides). SPA calls `setImagesAvailable()` on every catalogue load so cards skip photo requests when the server has no folders; `VITE_SHOP_IMAGE_BASE` still wins. `/health` reports `uploads`; start-up warns which folder is missing.
+- [x] P0-03: expiry/confirm/STOCK_GONE verified live against MySQL (lapsed hold → units return, order stays pending, confirm re-locks or refuses).
+- [x] P0-04/05 config + legal: `bun run preflight` lists every remaining production value; `.env.production.example`; `VITE_SHOP_HOURS`/`VITE_SHOP_FOUNDED` parsed; legal pages render blanks until filled.
+- [x] Tech: versioned migrations (`shop_schema_migrations`) applied on start-up + by the seed; `test/migrations.test.js`.
+- [x] Tech: `.github/workflows/ci.yml` — storefront (tsc, biome, build), API unit tests, and the MySQL suites against a `mysql:8.4` service.
+- [ ] Still need the owner: MySQL host + API host + Netlify env, real legal identifiers, Resend/WhatsApp keys, staff alert destinations, uploads folder.

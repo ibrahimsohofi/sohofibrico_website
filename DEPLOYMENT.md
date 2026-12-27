@@ -28,8 +28,9 @@ The check exits non-zero while any blocker is missing and prints nothing from se
 ## 1. MySQL
 
 1. Create a managed MySQL 8 database (schema `products_manager`, user `sohofi_shop`).
-2. The API creates the seven `shop_*` tables on start-up and `backend/schema/shop-checkout.sql`
-   has the same DDL for manual setup.
+2. The API runs its **versioned migrations on start-up** (`backend/shop/migrations.js`, recorded in
+   `shop_schema_migrations`): the seven `shop_*` tables are created on first boot and each later
+   migration runs exactly once. `backend/schema/shop-checkout.sql` has the same DDL for manual setup.
 3. The catalogue comes from the `products`, `categories` and `sales` tables owned by the
    **Products Manager** app (a separate repository). Point it at the same database, or create
    the tables and load the snapshot once:
@@ -86,8 +87,10 @@ cd backend && node scripts/staff-user.js add you@you-domain.ma "Your Name" --rol
 
 1,740 of 2,697 products reference `/uploads/...` paths. Either mount/mirror the uploads folder at
 `SHOP_UPLOADS_DIR` (the API serves it under `/uploads`), or set `VITE_SHOP_IMAGE_BASE` to the
-origin that already serves those files. Products without a usable photo keep their shelf-label
-tile, so this degrades cleanly.
+origin that already serves those files. The API tells the storefront whether its folder exists
+(`settings.images_available`, also shown as `uploads` on `/health`): when it does not, product
+cards render their shelf-label tile without requesting any photo, so nothing 404s or flickers.
+`SHOP_IMAGES_AVAILABLE=0|1` overrides the automatic detection.
 
 ## 4. Storefront (Netlify)
 
@@ -160,6 +163,11 @@ Then, in the browser on the public URL:
 
 ## Operational notes
 
+- **CI**: `.github/workflows/ci.yml` runs `tsc --noEmit` + `biome lint` + the production build, the
+  API unit tests, and the two MySQL suites (`SHOP_TEST_MYSQL_URL` / `SHOP_ACCOUNT_TEST_MYSQL_URL`)
+  against a disposable `mysql:8.4` service.
+- **Migrations**: add a `{id, up(pool)}` entry to `MIGRATIONS` in `backend/shop/migrations.js`; it is
+  applied once and recorded, and a failed migration is retried on the next start.
 - **Rate limits** are per API process, in memory. Run one API replica, or move limits to a shared
   store before scaling out.
 - **Backups**: managed MySQL snapshots plus your own copies; there is no export tooling yet.

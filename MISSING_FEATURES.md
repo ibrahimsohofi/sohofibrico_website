@@ -11,10 +11,13 @@ File references use `path:line`.
 > - §2: `bun run catalog` path fixed (defaults to the live API), free-delivery parity fixed, 404 page added, `react-grab` removed.
 > - §7: error boundary, per-page metadata (description/OG/canonical/hreflang), Product JSON-LD, `robots.txt` and `sitemap.xml` added (`bun run sitemap`).
 > - §8: `helmet` + JSON request logging added; `backend/Dockerfile`, `DEPLOYMENT.md` and `bun run preflight` cover deployment.
+> - §8 migrations: versioned schema migrations (`shop_schema_migrations`, `backend/shop/migrations.js`) run on start-up instead of ad-hoc `ALTER`s; `backend/test/migrations.test.js` covers them.
+> - §8 CI: `.github/workflows/ci.yml` runs typecheck + lint + build, the API unit tests, and the MySQL suites against a `mysql:8.4` service.
+> - §1.5 photos: the API reports `settings.images_available` from whether `SHOP_UPLOADS_DIR` exists; when it does not, the storefront renders its shelf-label tiles without firing any image request (verified: 0 `/uploads` requests on a 24-card catalogue page). Serving the real folders is still a deploy setting.
 >
-> Still open: product photos on the API host (§1.5), real legal identifiers (§3), Arabic catalogue copy (§3),
+> Still open: hosting the product photo folders (§1.5), real legal identifiers (§3), Arabic catalogue copy (§3),
 > message provider keys (§3), the Products Manager till integration (§6 note), shared rate-limit storage,
-> CI/frontend tests and the nice-to-have features in §5.
+> frontend tests and the nice-to-have features in §5.
 
 ---
 
