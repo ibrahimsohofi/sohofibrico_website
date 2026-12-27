@@ -1,0 +1,100 @@
+/* ==========================================================================
+   rtl.css — Arabic / right-to-left overrides.
+   ========================================================================== */
+[dir="rtl"] {
+  --dir: -1;
+  --origin-start: right; /* nav underline + toast timer grow/shrink from the start edge */
+  --f-display: "Alexandria", "Big Shoulders Display", sans-serif;
+  --f-body: "IBM Plex Sans Arabic", "Schibsted Grotesk", system-ui, sans-serif;
+  --f-mono: "IBM Plex Sans Arabic", "Spline Sans Mono", ui-monospace, monospace;
+}
+
+/* Arabic letters must join: no tracking anywhere. */
+[dir="rtl"] body,
+[dir="rtl"] body * {
+  letter-spacing: 0 !important;
+}
+
+/* Arabic display glyphs are much wider: scale the big titles down. */
+[dir="rtl"] .hero-title {
+  font-size: clamp(46px, 7vw, 104px);
+  line-height: 1.08;
+  font-weight: 800;
+}
+
+[dir="rtl"] .section-head h2,
+[dir="rtl"] .visit-copy h2 {
+  font-size: clamp(32px, 4.4vw, 56px);
+  line-height: 1.12;
+  font-weight: 800;
+}
+
+[dir="rtl"] .page-title {
+  font-size: clamp(34px, 4.6vw, 60px);
+  line-height: 1.12;
+  font-weight: 800;
+}
+
+[dir="rtl"] .product-title {
+  font-size: clamp(28px, 3.2vw, 42px);
+  line-height: 1.2;
+}
+
+[dir="rtl"] .panel-head h2,
+[dir="rtl"] .band-marquee,
+[dir="rtl"] .step h3,
+[dir="rtl"] .aisle-card-name,
+[dir="rtl"] .product-details h2,
+[dir="rtl"] .side-card h2,
+[dir="rtl"] .success-banner b,
+[dir="rtl"] .receipt-totals .grand dt,
+[dir="rtl"] .empty-shelf h1,
+[dir="rtl"] .empty-shelf h2 {
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+[dir="rtl"] .product-details h2 {
+  font-size: clamp(24px, 2.6vw, 32px);
+}
+
+[dir="rtl"] .side-card h2 {
+  font-size: 22px;
+}
+
+/* Latin codes and numbers keep the condensed display face. */
+[dir="rtl"] .price b,
+[dir="rtl"] .hero-stats dd,
+[dir="rtl"] .hero-ticket b,
+[dir="rtl"] .catalog-ticket b,
+[dir="rtl"] .aisle-badge b,
+[dir="rtl"] .step-num,
+[dir="rtl"] .receipt-number,
+[dir="rtl"] .receipt-totals .grand dd,
+[dir="rtl"] .empty-label b,
+[dir="rtl"] .page-title sup {
+  font-family: var(--f-display-latin);
+}
+
+/* Marquee: keep the duplicated rows in LTR order so the loop stays seamless. */
+[dir="rtl"] .marquee-track {
+  direction: ltr;
+}
+
+[dir="rtl"] .marquee-item {
+  direction: rtl;
+}
+
+/* Directional icons. Hover nudges elsewhere use the `translate` property, so
+   they stack with this mirror instead of overriding it. */
+[dir="rtl"] .flip-rtl {
+  transform: scaleX(-1);
+}
+/* The product card "open" badge sits in the inline-end corner: point ↖ in RTL. */
+[dir="rtl"] .pcard-open svg {
+  transform: scaleX(-1);
+}
+
+[dir="rtl"] .hero-ticket {
+  transform: rotate(4deg);
+}

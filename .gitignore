@@ -9,8 +9,13 @@ lerna-debug.log*
 
 node_modules
 dist
+# Local secrets and development database
+.env
+backend/.env
+backend/.mysql
 dist-ssr
 *.local
+*.tsbuildinfo
 
 # Editor directories and files
 .vscode/*
@@ -22,12 +27,3 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
-
-# Same: private files live in the sandbox snapshot, never in git
-.env*
-!.env.example
-*.zip
-.same/private/
-
-# TypeScript incremental build info
-*.tsbuildinfo

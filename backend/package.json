@@ -1,0 +1,21 @@
+{
+  "name": "sohofi-storefront-api",
+  "version": "1.0.0",
+  "private": true,
+  "type": "commonjs",
+  "description": "Public customer-facing catalogue and cash-on-delivery order API for SOHOFIBRICO",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "seed": "node scripts/seed-dev.js",
+    "seed:force": "node scripts/seed-dev.js --force",
+    "test": "node --test",
+    "test:mysql": "node -e \"if (!process.env.SHOP_TEST_MYSQL_URL || !process.env.SHOP_ACCOUNT_TEST_MYSQL_URL) { console.error('Set SHOP_TEST_MYSQL_URL (sohofi_checkout_test schema) and SHOP_ACCOUNT_TEST_MYSQL_URL (sohofi_account_test schema)'); process.exit(1); }\" && node --test --test-concurrency=1 test/shopRoutes.mysql.test.js test/account.mysql.test.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "mysql2": "^3.14.2"
+  }
+}
