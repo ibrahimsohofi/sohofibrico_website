@@ -7,6 +7,11 @@
     "dev": "vite --host 0.0.0.0 --port 5176",
     "catalog": "node scripts/build-catalog.mjs",
     "build": "tsc -b && vite build --outDir dist",
+    "api": "node backend/server.js",
+    "db:start": "bash backend/scripts/local-mysql.sh start",
+    "db:stop": "bash backend/scripts/local-mysql.sh stop",
+    "db:status": "bash backend/scripts/local-mysql.sh status",
+    "db:seed": "node backend/scripts/seed-dev.js",
     "lint": "bunx tsc --noEmit && bunx biome lint --write",
     "format": "bunx biome format --write",
     "preview": "vite preview"
