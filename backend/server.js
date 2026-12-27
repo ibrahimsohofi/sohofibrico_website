@@ -1,12 +1,14 @@
 const path = require("node:path");
+const fs = require("node:fs");
 const express = require("express");
 const cors = require("cors");
 const helmet = require("helmet");
 const mysql = require("mysql2/promise");
 const dotenv = require("dotenv");
-const {ensureShopTables, registerShopRoutes, expireShopReservations, autoCancelPending, EXPIRY_INTERVAL_MS} = require("./shop/shopRoutes");
-const {ensureAuthTables, registerAuthRoutes, SECRET_MIN} = require("./shop/authRoutes");
-const {registerStaffRoutes, ensureStaffTables, STAFF_SECRET_MIN} = require("./shop/staffRoutes");
+const {registerShopRoutes, expireShopReservations, autoCancelPending, EXPIRY_INTERVAL_MS} = require("./shop/shopRoutes");
+const {registerAuthRoutes, SECRET_MIN} = require("./shop/authRoutes");
+const {registerStaffRoutes, STAFF_SECRET_MIN} = require("./shop/staffRoutes");
+const {migrate} = require("./shop/migrations");
 const {emailConfigured, whatsappConfigured, staffAlertEmails, staffAlertPhones} = require("./shop/notify");
 
 // backend/.env is the API's own config (same file scripts/local-mysql.sh reads). The root .env
@@ -66,6 +68,18 @@ if (process.env.LOG_REQUESTS !== "0") {
 const uploadsDir = path.resolve(
   process.env.SHOP_UPLOADS_DIR || path.join(__dirname, "../../products_manager/backend/uploads"),
 );
+// Tell the catalogue whether product photos can really be served. Without the folder the storefront
+// falls back to its shelf-label tile (and skips the image requests entirely).
+const uploadsAvailable = (() => {
+  try {
+    return fs.statSync(uploadsDir).isDirectory();
+  } catch {
+    return false;
+  }
+})();
+if (process.env.SHOP_IMAGES_AVAILABLE === undefined) {
+  process.env.SHOP_IMAGES_AVAILABLE = uploadsAvailable ? "1" : "0";
+}
 app.use("/uploads", express.static(uploadsDir, {maxAge: "1d", index: false, redirect: false}));
 // Missing images are routine (the storefront swaps in its shelf-label tile on error): plain 404, no error log.
 app.use("/uploads", (_req, res) => {
@@ -112,6 +126,9 @@ if (staffAlertEmails(process.env).length === 0 && staffAlertPhones(process.env).
 if (autoCancelPending(process.env)) {
   console.warn("SHOP_AUTO_CANCEL_PENDING=1: pending orders whose stock hold expires are cancelled automatically");
 }
+if (!uploadsAvailable) {
+  console.warn(`Product photos are unavailable (${uploadsDir} does not exist): the storefront uses its shelf-label tiles. Set SHOP_UPLOADS_DIR or VITE_SHOP_IMAGE_BASE to serve them.`);
+}
 
 app.get("/health", async (_req, res) => {
   try {
@@ -125,6 +142,7 @@ app.get("/health", async (_req, res) => {
       whatsapp: whatsappConfigured(process.env),
       staff_alerts: staffAlertEmails(process.env).length + staffAlertPhones(process.env).length,
       auto_cancel_pending: autoCancelPending(process.env),
+      uploads: uploadsAvailable,
     });
   } catch {
     res.status(503).json({ok: false, service: "sohofi-storefront-api"});
@@ -150,9 +168,7 @@ app.use((error, _req, res, _next) => {
 
 async function start() {
   await pool.query("SELECT 1");
-  await ensureShopTables(pool);
-  await ensureAuthTables(pool);
-  await ensureStaffTables(pool);
+  await migrate(pool);
   await expireShopReservations(pool);
   const expiryTimer = setInterval(() => {
     expireShopReservations(pool).catch((error) => console.error("Shop reservation expiry failed:", error.message));

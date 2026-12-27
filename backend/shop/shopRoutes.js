@@ -496,7 +496,13 @@ const registerShopRoutes = (app, getPool, options = {}) => {
             } catch {
                 // No local `sales` table: best-sellers are simply empty.
             }
-            const catalog = buildCatalog({products: sellableProducts, categories, soldByProduct, source: "api"});
+            const catalog = buildCatalog({
+                products: sellableProducts,
+                categories,
+                soldByProduct,
+                source: "api",
+                env: env()
+            });
             catalogCache = {at: Date.now(), catalog};
             res.json({success: true, catalog});
         } catch (error) {

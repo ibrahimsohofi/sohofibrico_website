@@ -86,7 +86,11 @@ const shopSettings = (env = process.env) => ({
     free_delivery_from: round2(env.SHOP_FREE_DELIVERY_FROM ?? 500),
     pickup_enabled: env.SHOP_PICKUP_ENABLED !== "0",
     max_quantity_per_line: Math.max(1, Math.trunc(toNumber(env.SHOP_MAX_QTY_PER_LINE, 200))),
-    reservation_minutes: Math.min(120, Math.max(1, Math.trunc(toNumber(env.SHOP_RESERVATION_MINUTES, 15))))
+    reservation_minutes: Math.min(120, Math.max(1, Math.trunc(toNumber(env.SHOP_RESERVATION_MINUTES, 15)))),
+    // Whether /uploads can actually be served (the API sets SHOP_IMAGES_AVAILABLE from its uploads
+    // folder, or the storefront sets VITE_SHOP_IMAGE_BASE). The SPA skips the product photos when
+    // false, so it renders the shelf-label tile without firing hundreds of doomed image requests.
+    images_available: String(env.SHOP_IMAGES_AVAILABLE ?? "1") !== "0"
 });
 
 /** Delivery fee for a subtotal: free from `free_delivery_from` (0 = never free) and for pickup. */

@@ -35,6 +35,8 @@ export type CatalogSettings = {
   free_delivery_from: number;
   pickup_enabled: boolean;
   max_quantity_per_line: number;
+  /** False when the API has no product photo folder: the SPA skips image requests entirely. */
+  images_available?: boolean;
 };
 export type Catalog = {
   settings: CatalogSettings;
@@ -119,13 +121,22 @@ const IMAGE_BASE = (import.meta.env.VITE_SHOP_IMAGE_BASE || API).replace(/\/$/, 
 // Uploads are not shipped with the static catalogue. Without an image origin
 // (or an explicit "/" for same-origin uploads) skip the doomed requests and
 // show the branded fallback tile straight away.
-const IMAGES_ENABLED = Boolean(import.meta.env.VITE_SHOP_IMAGE_BASE || API);
+const EXPLICIT_IMAGE_BASE = Boolean(import.meta.env.VITE_SHOP_IMAGE_BASE);
+let imagesEnabled = Boolean(import.meta.env.VITE_SHOP_IMAGE_BASE || API);
+/**
+ * The API reports whether its /uploads folder exists (catalogue settings `images_available`).
+ * When it does not, stop requesting product photos and render the shelf-label tile at once,
+ * instead of firing one 404 per product card. An explicit VITE_SHOP_IMAGE_BASE always wins.
+ */
+export const setImagesAvailable = (available: boolean) => {
+  imagesEnabled = EXPLICIT_IMAGE_BASE || (Boolean(API) && available);
+};
 export const imageUrl = (image?: string) =>
   !image
     ? ""
     : /^https?:\/\//i.test(image)
       ? image
-      : IMAGES_ENABLED
+      : imagesEnabled
         ? `${IMAGE_BASE}/${image.replace(/^\/+/, "")}`
         : "";
 export const money = (value: number) =>

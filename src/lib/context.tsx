@@ -33,6 +33,7 @@ import {
   lineLimit,
   productIdFromPath,
   round2,
+  setImagesAvailable,
   store,
   stored,
   storedJson,
@@ -116,7 +117,13 @@ function useShopState() {
   }, [lang]);
 
   /* catalogue */
-  const [catalog, setCatalog] = useState<Catalog | null>(null);
+  const [catalog, setCatalogState] = useState<Catalog | null>(null);
+  // Every catalogue path goes through here so product photos are skipped before first paint
+  // when the API has no uploads folder (settings.images_available === false).
+  const setCatalog = useCallback((next: Catalog | null) => {
+    if (next) setImagesAvailable(next.settings?.images_available !== false);
+    setCatalogState(next);
+  }, []);
   const [loading, setLoading] = useState(true);
   const [catalogError, setCatalogError] = useState(false);
   const fetchCatalog = useCallback(async (requireLive = false): Promise<Catalog> => {
@@ -129,6 +136,7 @@ function useShopState() {
     const body = await res.json();
     const next = body.catalog || body;
     if (!Array.isArray(next.products) || !next.settings) throw new Error("Invalid catalogue response");
+    setImagesAvailable(next.settings?.images_available !== false);
     return next as Catalog;
   }, []);
   const retryCatalog = useCallback(async () => {

@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  storefront:
+    name: Storefront (typecheck, lint, build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+      - run: bunx tsc --noEmit
+      - run: bunx biome lint src scripts
+      - run: bun run build
+        env:
+          # Build against the static catalogue: no API origin is baked into a CI artefact.
+          VITE_SHOP_API_URL: ""
+
+  api:
+    name: Storefront API (unit tests)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: bun install --frozen-lockfile
+      # No database needed: the MySQL suites skip themselves when their URLs are unset.
+      - run: node --test
+
+  api-mysql:
+    name: Storefront API (MySQL suites)
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: sohofi_checkout_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: bun install --frozen-lockfile
+      - name: Create disposable test schemas and user
+        run: |
+          node -e "
+            const mysql = require('mysql2/promise');
+            (async () => {
+              const connection = await mysql.createConnection({host: '127.0.0.1', user: 'root', password: 'root'});
+              for (const statement of [
+                'CREATE DATABASE IF NOT EXISTS sohofi_account_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci',
+                \"CREATE USER IF NOT EXISTS 'sohofi_test'@'%' IDENTIFIED BY 'sohofi_test_pw'\",
+                \"GRANT ALL PRIVILEGES ON sohofi_checkout_test.* TO 'sohofi_test'@'%'\",
+                \"GRANT ALL PRIVILEGES ON sohofi_account_test.* TO 'sohofi_test'@'%'\",
+                'FLUSH PRIVILEGES'
+              ]) await connection.query(statement);
+              await connection.end();
+            })();"
+      - name: Run MySQL suites
+        env:
+          SHOP_TEST_MYSQL_URL: mysql://sohofi_test:sohofi_test_pw@127.0.0.1:3306/sohofi_checkout_test
+          SHOP_ACCOUNT_TEST_MYSQL_URL: mysql://sohofi_test:sohofi_test_pw@127.0.0.1:3306/sohofi_account_test
+        run: node --test --test-concurrency=1 test/shopRoutes.mysql.test.js test/account.mysql.test.js

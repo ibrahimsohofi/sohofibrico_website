@@ -98,12 +98,10 @@ async function main() {
 
     try {
         for (const statement of CORE_TABLES) await pool.query(statement);
-        // The API creates its own tables on startup; doing it here means a seeded database is
-        // ready for `npm run dev` even if the first request races the schema check.
-        const {ensureShopTables} = require("../shop/shopRoutes");
-        const {ensureAuthTables} = require("../shop/authRoutes");
-        await ensureShopTables(pool);
-        await ensureAuthTables(pool);
+        // The API migrates on startup; running the same versioned migrations here means a seeded
+        // database is ready for `npm run dev` before the API ever boots.
+        const {migrate} = require("../shop/migrations");
+        await migrate(pool, {log: () => {}});
 
         if (force) {
             await pool.query("SET FOREIGN_KEY_CHECKS = 0");
