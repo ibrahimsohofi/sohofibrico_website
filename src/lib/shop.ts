@@ -71,6 +71,27 @@ export type ServerQuote = {
   delivery_fee: number;
   total: number;
 };
+/** Order as staff see it: every contact and fulfilment field, plus the audit trail. */
+export type StaffOrderEvent = {
+  id: number;
+  type: "created" | "confirmed" | "shipped" | "delivered" | "cancelled" | "expired" | "note";
+  note: string | null;
+  actor_id: number | null;
+  actor_name: string | null;
+  created_at: string;
+};
+export type StaffOrder = Order & {
+  id: number;
+  updated_at: string;
+  reservation_expires_at: string | null;
+  customer: { id: number | null; name: string; phone: string; email: string | null };
+  delivery: { method: string; city: string | null; address: string | null };
+  payment_method: string;
+  language: string;
+  notes: string | null;
+  items_count: number;
+};
+export type StaffOrderDetail = StaffOrder & { items: Order["items"]; events: StaffOrderEvent[] };
 /** Signed-in shopper returned by the account API (never includes credentials). */
 export type Customer = {
   id: number;
@@ -250,7 +271,9 @@ export const AUTH_PATHS = {
   reset: "/reinitialiser-mot-de-passe",
 } as const;
 export type AuthView = keyof typeof AUTH_PATHS;
-export type View = "home" | "catalog" | "product" | "orders" | AuthView | InfoView | "notFound";
+/** Staff back office. Not linked from the shopper chrome; reached by its URL or a bookmark. */
+export const STAFF_PATH = "/equipe";
+export type View = "home" | "catalog" | "product" | "orders" | "staff" | AuthView | InfoView | "notFound";
 const INFO_BY_PATH = new Map<string, InfoView>(
   Object.entries(PAGE_PATHS).map(([view, path]) => [path, view as InfoView]),
 );
@@ -265,6 +288,7 @@ export const viewFromPath = (rawPath: string): View => {
   if (path.startsWith("/produit/")) return "product";
   if (path === "/commandes" || path.startsWith("/commandes/")) return "orders";
   if (path === "/catalogue" || path.startsWith("/catalogue/")) return "catalog";
+  if (path === STAFF_PATH) return "staff";
   return AUTH_BY_PATH.get(path) ?? INFO_BY_PATH.get(path) ?? "notFound";
 };
 export const ORDER_STEPS = ["pending", "confirmed", "shipped", "delivered"] as const;

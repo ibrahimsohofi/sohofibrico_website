@@ -1,3 +1,4 @@
+import { Suspense, lazy } from "react";
 import { CartDrawer } from "./components/CartDrawer";
 import { CheckoutPanel } from "./components/CheckoutPanel";
 import { Footer } from "./components/Footer";
@@ -15,6 +16,10 @@ import { LegalPage } from "./pages/Legal";
 import { NotFoundPage } from "./pages/NotFound";
 import { OrdersPage } from "./pages/Orders";
 import { ProductPage } from "./pages/Product";
+
+// The staff back office is only for the shop team: it ships as its own chunk, so
+// shoppers never download it (and it is not linked anywhere in the shopper chrome).
+const StaffPage = lazy(() => import("./pages/Staff"));
 
 /**
  * Thin application shell: shared chrome around whichever view the shop
@@ -40,6 +45,11 @@ export default function App() {
           {view === "signup" && <SignupPage />}
           {view === "forgot" && <ForgotPasswordPage />}
           {view === "reset" && <ResetPasswordPage />}
+          {view === "staff" && (
+            <Suspense fallback={null}>
+              <StaffPage />
+            </Suspense>
+          )}
           {view === "faq" && <FaqPage />}
           {view === "contact" && <ContactPage />}
           {view === "about" && <AboutPage />}

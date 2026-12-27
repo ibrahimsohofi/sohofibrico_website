@@ -3,8 +3,9 @@
 -- (the default is `products_manager`).
 --
 -- This file creates only the tables owned by the storefront API: the three checkout
--- tables, `shop_customers` for customer accounts, and `shop_password_resets` for
--- password-reset links.
+-- tables, `shop_order_events` (audit trail), `shop_customers` for customer accounts,
+-- `shop_password_resets` for password-reset links, and `shop_staff_users` for the
+-- /equipe back office.
 -- Core `products`, `categories`, and `sales` tables are owned by Products Manager
 -- and are defined in the existing databases/products_manager.sql schema.
 -- Order item and reservation product_id values intentionally have no foreign key
@@ -100,4 +101,36 @@ CREATE TABLE IF NOT EXISTS shop_password_resets (
     INDEX idx_shop_password_resets_customer (customer_id, used_at, expires_at),
     CONSTRAINT fk_shop_password_resets_customer
         FOREIGN KEY (customer_id) REFERENCES shop_customers(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Audit trail per order: one row for every state change, staff action and internal note.
+-- `actor_name` is kept as text so the history still reads correctly if a staff account is removed.
+CREATE TABLE IF NOT EXISTS shop_order_events (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    order_id INT NOT NULL,
+    type ENUM('created','confirmed','shipped','delivered','cancelled','expired','note') NOT NULL,
+    note VARCHAR(500) NULL,
+    actor_id INT NULL,
+    actor_name VARCHAR(160) NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_shop_order_events_order (order_id, id),
+    INDEX idx_shop_order_events_type (type, created_at),
+    CONSTRAINT fk_shop_order_events_order
+        FOREIGN KEY (order_id) REFERENCES shop_orders(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Back-office staff (/equipe). Accounts are created only from `scripts/staff-user.js`.
+-- `token_version` is bumped on sign-out, password change and disable/enable to revoke sessions.
+CREATE TABLE IF NOT EXISTS shop_staff_users (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(160) NOT NULL,
+    email VARCHAR(190) NOT NULL,
+    password_hash VARCHAR(255) NOT NULL,
+    role ENUM('staff','manager') NOT NULL DEFAULT 'staff',
+    is_active TINYINT NOT NULL DEFAULT 1,
+    token_version INT NOT NULL DEFAULT 1,
+    last_login_at DATETIME NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_shop_staff_users_email (email)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

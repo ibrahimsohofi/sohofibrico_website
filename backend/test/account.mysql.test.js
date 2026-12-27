@@ -6,12 +6,15 @@ const mysql = require("mysql2/promise");
 const {createHash} = require("node:crypto");
 const {ensureShopTables, registerShopRoutes} = require("../shop/shopRoutes");
 const {ensureAuthTables, registerAuthRoutes, RESET_PATH} = require("../shop/authRoutes");
+const {registerStaffRoutes, ensureStaffTables} = require("../shop/staffRoutes");
+const {hashPassword} = require("../shop/authCore");
 
 // Its own schema, so it can run alongside the checkout suite without either test dropping the
 // other's tables (`bash scripts/local-mysql.sh start` provisions sohofi_account_test).
 const mysqlUrl = process.env.SHOP_ACCOUNT_TEST_MYSQL_URL;
 const allowedDatabase = "sohofi_account_test";
 const AUTH_SECRET = "test-secret-0123456789abcdef0123456789";
+const STAFF_SECRET = "test-staff-secret-0123456789abcdef0123456";
 
 const quote = (productId, quantity, unitPrice, deliveryFee = 30) => {
     const subtotal = Math.round(quantity * unitPrice * 100) / 100;
@@ -95,8 +98,8 @@ test("MySQL account flow: orders attached to the account, my orders list, and pa
     try {
         await pool.query("SET FOREIGN_KEY_CHECKS = 0");
         await pool.query(`DROP TABLE IF EXISTS
-            shop_password_resets, shop_customers, shop_stock_reservations, shop_order_items, shop_orders,
-            sales, products, categories`);
+            shop_order_events, shop_password_resets, shop_customers, shop_staff_users,
+            shop_stock_reservations, shop_order_items, shop_orders, sales, products, categories`);
         await pool.query("SET FOREIGN_KEY_CHECKS = 1");
         await pool.query(`CREATE TABLE categories (
             id INT PRIMARY KEY,
@@ -137,11 +140,18 @@ test("MySQL account flow: orders attached to the account, my orders list, and pa
                    (802, 'Guest Product', 1, 15, 5, 5)`);
         await ensureShopTables(pool);
         await ensureAuthTables(pool);
+        await ensureStaffTables(pool);
+        process.env.SHOP_STAFF_SECRET = STAFF_SECRET;
+        await pool.execute(
+            "INSERT INTO shop_staff_users (name, email, password_hash, role) VALUES (?, ?, ?, ?)",
+            ["Boss One", "boss@sohofi.test", await hashPassword("staff long password"), "manager"]
+        );
 
         const app = express();
         app.use(express.json());
         registerShopRoutes(app, () => pool);
         registerAuthRoutes(app, () => pool);
+        registerStaffRoutes(app, () => pool);
         app.use((error, _req, res, _next) => res.status(500).json({success: false, error: error.message}));
         server = await listen(app);
         const base = `http://127.0.0.1:${server.address().port}`;
@@ -319,6 +329,201 @@ test("MySQL account flow: orders attached to the account, my orders list, and pa
         assert.equal(afterLogout.status, 401);
         const meAfterLogout = await jsonRequest(base, "/api/shop/auth/me", {token: secondToken});
         assert.equal(meAfterLogout.status, 401);
+
+        /* ---- 10. staff back office: queue, confirm, ship, deliver, cancel, note ---- */
+        const staffBare = await jsonRequest(base, "/api/staff/orders");
+        assert.equal(staffBare.status, 401, "the queue needs a staff session");
+        // A customer session is not a staff session, even though both are signed by HMAC.
+        const staffWithCustomer = await jsonRequest(base, "/api/staff/orders", {token: secondToken});
+        assert.equal(staffWithCustomer.status, 401);
+        assert.equal(staffWithCustomer.body.code, "STAFF_SESSION");
+
+        const staffWrong = await jsonRequest(base, "/api/staff/login", {
+            method: "POST",
+            body: {email: "boss@sohofi.test", password: "wrong password"}
+        });
+        assert.equal(staffWrong.status, 401);
+        const staffLogin = await jsonRequest(base, "/api/staff/login", {
+            method: "POST",
+            body: {email: "boss@sohofi.test", password: "staff long password"}
+        });
+        assert.equal(staffLogin.status, 200);
+        assert.equal(staffLogin.body.staff.role, "manager");
+        assert.equal(staffLogin.body.staff.password_hash, undefined);
+        const staffToken = staffLogin.body.token;
+
+        const queue = await jsonRequest(base, "/api/staff/orders", {token: staffToken});
+        assert.equal(queue.status, 200);
+        assert.equal(queue.body.orders.length, 3, "three pending orders are waiting");
+        assert.equal(queue.body.counts.pending, 3);
+        assert.equal(queue.body.counts.queue, 3);
+        assert.equal(queue.body.counts.delivered, 0);
+        assert.equal(queue.body.orders.every((order) => order.status === "pending"), true);
+
+        // Confirm the pickup account order, then ship and deliver it.
+        const confirmed = await jsonRequest(base, `/api/staff/orders/${secondNumber}/confirm`, {
+            method: "POST",
+            token: staffToken,
+            body: {}
+        });
+        assert.equal(confirmed.status, 200, JSON.stringify(confirmed.body));
+        assert.equal(confirmed.body.order.status, "confirmed");
+        assert.equal(confirmed.body.order.reservation_expires_at, null, "confirmed orders no longer expire");
+        const [frozenHolds] = await pool.execute(
+            "SELECT status, expires_at FROM shop_stock_reservations WHERE order_id = ?",
+            [confirmed.body.order.id]
+        );
+        assert.equal(frozenHolds.length, 1);
+        assert.equal(frozenHolds[0].status, "reserved");
+        assert.ok(new Date(`${frozenHolds[0].expires_at.toISOString().slice(0, 19)}Z`).getUTCFullYear() > 9000, "the hold is frozen far in the future");
+
+        // Confirming twice is refused (nothing left to confirm).
+        const reconfirm = await jsonRequest(base, `/api/staff/orders/${secondNumber}/confirm`, {
+            method: "POST",
+            token: staffToken,
+            body: {}
+        });
+        assert.equal(reconfirm.status, 409);
+
+        const shipped = await jsonRequest(base, `/api/staff/orders/${secondNumber}/ship`, {
+            method: "POST",
+            token: staffToken,
+            body: {note: "Remis au livreur"}
+        });
+        assert.equal(shipped.status, 200, JSON.stringify(shipped.body));
+        assert.equal(shipped.body.order.status, "shipped");
+
+        const [[stockBefore]] = await pool.execute("SELECT remaining_stock FROM products WHERE id = 801");
+        assert.equal(Number(stockBefore.remaining_stock), 10, "shipping does not move stock yet");
+        const delivered = await jsonRequest(base, `/api/staff/orders/${secondNumber}/deliver`, {
+            method: "POST",
+            token: staffToken,
+            body: {note: "Payée à la livraison"}
+        });
+        assert.equal(delivered.status, 200, JSON.stringify(delivered.body));
+        assert.equal(delivered.body.order.status, "delivered");
+        const [[stockAfter]] = await pool.execute("SELECT remaining_stock FROM products WHERE id = 801");
+        assert.equal(Number(stockAfter.remaining_stock), 9, "delivery takes the reserved unit off the shelf once");
+        const [consumedHolds] = await pool.execute(
+            "SELECT status FROM shop_stock_reservations WHERE order_id = ?",
+            [delivered.body.order.id]
+        );
+        assert.deepEqual(consumedHolds.map((hold) => hold.status), ["consumed"]);
+
+        // The audit trail records who did what, in order.
+        assert.deepEqual(
+            delivered.body.order.events.map((event) => event.type),
+            ["created", "confirmed", "shipped", "delivered"]
+        );
+        assert.equal(delivered.body.order.events[1].actor_name, "Boss One");
+        assert.equal(delivered.body.order.events[2].note, "Remis au livreur");
+
+        // A delivered order can no longer be cancelled; a pending one still can, releasing its hold.
+        const cancelDelivered = await jsonRequest(base, `/api/staff/orders/${secondNumber}/cancel`, {
+            method: "POST",
+            token: staffToken,
+            body: {}
+        });
+        assert.equal(cancelDelivered.status, 409);
+        const cancelled = await jsonRequest(base, `/api/staff/orders/${firstNumber}/cancel`, {
+            method: "POST",
+            token: staffToken,
+            body: {note: "Client injoignable"}
+        });
+        assert.equal(cancelled.status, 200, JSON.stringify(cancelled.body));
+        assert.equal(cancelled.body.order.status, "cancelled");
+        const [releasedHolds] = await pool.execute(
+            "SELECT status FROM shop_stock_reservations WHERE order_id = ?",
+            [cancelled.body.order.id]
+        );
+        assert.equal(releasedHolds.every((hold) => hold.status === "released"), true);
+
+        // Free-to-sell stock reflects both: the delivered unit is gone, the cancelled hold returned.
+        const catalogAfter = await jsonRequest(base, "/api/shop/catalog?fresh=1");
+        const liveProduct = catalogAfter.body.catalog.products.find((product) => product.id === 801);
+        assert.equal(liveProduct.stock, 9, "catalogue reflects the staff stock change immediately");
+
+        // Notes are appended without changing the status.
+        const noted = await jsonRequest(base, `/api/staff/orders/${guestOrder.body.order.order_number}/note`, {
+            method: "POST",
+            token: staffToken,
+            body: {note: "Rappeler avant 18h"}
+        });
+        assert.equal(noted.status, 200);
+        assert.equal(noted.body.order.status, "pending");
+        assert.equal(noted.body.order.events.at(-1).type, "note");
+        assert.equal(noted.body.order.events.at(-1).note, "Rappeler avant 18h");
+        const emptyNote = await jsonRequest(base, `/api/staff/orders/${guestOrder.body.order.order_number}/note`, {
+            method: "POST",
+            token: staffToken,
+            body: {note: " "}
+        });
+        assert.equal(emptyNote.status, 400);
+
+        // Queue filters: cancelled orders leave the queue and stay visible under their own filter.
+        const queueAfter = await jsonRequest(base, "/api/staff/orders", {token: staffToken});
+        assert.equal(queueAfter.body.counts.pending, 1);
+        assert.equal(queueAfter.body.counts.delivered, 1);
+        assert.equal(queueAfter.body.counts.cancelled, 1);
+        assert.equal(queueAfter.body.counts.queue, 1);
+        const cancelledList = await jsonRequest(base, "/api/staff/orders?status=cancelled", {token: staffToken});
+        assert.deepEqual(cancelledList.body.orders.map((order) => order.order_number), [firstNumber]);
+        const badFilter = await jsonRequest(base, "/api/staff/orders?status=nope", {token: staffToken});
+        assert.equal(badFilter.status, 400);
+
+        // Detail view carries items, customer contact and the address for packing.
+        const detail = await jsonRequest(base, `/api/staff/orders/${secondNumber}`, {token: staffToken});
+        assert.equal(detail.status, 200);
+        assert.equal(detail.body.order.items[0].product_id, 801);
+        assert.equal(detail.body.order.customer.name, "Sara Test");
+        assert.equal(detail.body.order.customer.email, "sara@example.test");
+        assert.equal((await jsonRequest(base, "/api/staff/orders/WEB-NOPE", {token: staffToken})).status, 404);
+
+        // Signing out of the back office revokes the staff token for every staff route.
+        const staffLogout = await jsonRequest(base, "/api/staff/logout", {method: "POST", token: staffToken});
+        assert.equal(staffLogout.status, 200);
+        assert.equal((await jsonRequest(base, "/api/staff/me", {token: staffToken})).status, 401);
+
+        // Re-login, then a disabled account is refused even with a valid token.
+        const relogin = await jsonRequest(base, "/api/staff/login", {
+            method: "POST",
+            body: {email: "boss@sohofi.test", password: "staff long password"}
+        });
+        const freshToken = relogin.body.token;
+        assert.equal((await jsonRequest(base, "/api/staff/me", {token: freshToken})).status, 200);
+        await pool.execute("UPDATE shop_staff_users SET is_active = 0 WHERE email = ?", ["boss@sohofi.test"]);
+        assert.equal((await jsonRequest(base, "/api/staff/me", {token: freshToken})).status, 401);
+        const disabledLogin = await jsonRequest(base, "/api/staff/login", {
+            method: "POST",
+            body: {email: "boss@sohofi.test", password: "staff long password"}
+        });
+        assert.equal(disabledLogin.status, 401);
+
+        /* ---- 11. guest-order claim at sign-up ---- */
+        const claimGuest = await jsonRequest(base, "/api/shop/orders", {
+            method: "POST",
+            body: {
+                idempotency_key: "guest-claim-1",
+                customer: {name: "Claim Shopper", phone: "0655555555", email: "Claim@Example.test"},
+                delivery: {method: "pickup"},
+                items: [{product_id: 802, quantity: 1}],
+                expected_quote: {...quote(802, 1, 15, 0), delivery_method: "pickup"}
+            }
+        });
+        assert.equal(claimGuest.status, 201, JSON.stringify(claimGuest.body));
+        const claimSignup = await jsonRequest(base, "/api/shop/auth/signup", {
+            method: "POST",
+            body: {name: "Claim Shopper", email: "claim@example.test", phone: "0655555555", password: "claim long password"}
+        });
+        assert.equal(claimSignup.status, 201);
+        assert.equal(claimSignup.body.claimed_orders, 1, "the guest order matched by e-mail is attached");
+        const claimedList = await jsonRequest(base, "/api/shop/orders", {token: claimSignup.body.token});
+        assert.equal(claimedList.body.orders.length, 1);
+        assert.equal(claimedList.body.orders[0].order_number, claimGuest.body.order.order_number);
+        const [claimedRow] = await pool.execute("SELECT customer_id FROM shop_orders WHERE order_number = ?", [
+            claimGuest.body.order.order_number
+        ]);
+        assert.equal(claimedRow[0].customer_id, claimSignup.body.user.id);
     } finally {
         if (server) await closeServer(server);
         await pool.end();

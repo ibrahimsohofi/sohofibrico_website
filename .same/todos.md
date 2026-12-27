@@ -57,11 +57,19 @@
 - Note: production password reset needs `SHOP_RESET_WEBHOOK_URL` (e-mail/SMS/WhatsApp gateway); without it links only reach the server log
 
 ## Staff order workflow
-- [ ] Schema: `shop_orders` audit columns, `shop_order_events`, `shop_staff_users` (+ `schema/shop-checkout.sql`)
-- [ ] `shop/staffAuth.js`: scrypt hashes, HMAC tokens, `requireStaff`, login limiter
-- [ ] `shop/staffOrders.js`: list, detail, confirm, cancel, convert to till sale, deliver, note
-- [ ] Expiry worker logs `expired` events; invalidate catalogue cache after staff stock changes
-- [ ] `scripts/staff-user.js` CLI (add / passwd / disable / enable / list)
-- [ ] MySQL integration tests for staff flows
-- [ ] Frontend `/equipe`: login, queue, order detail, dialogs (lazy-loaded, French/Arabic)
-- [ ] README update, lint, build, version
+- [x] Schema: `shop_order_events`, `shop_staff_users` (+ `schema/shop-checkout.sql`)
+- [x] `shop/staffAuth.js`: scrypt hashes, HMAC tokens (`SHOP_STAFF_SECRET`, typ `staff`), `resolveStaff` guard, login limiter
+- [x] `shop/staffRoutes.js`: queue list + counts, detail, confirm, ship, deliver, cancel, note (all transitions audited)
+- [x] Confirm freezes the hold (expiry → `9999-12-31`), deliver decrements `products.remaining_stock` and consumes holds, cancel releases holds
+- [x] Expiry worker logs `expired` events; `invalidateShopCatalog()` after staff stock changes; shipped orders keep holding stock
+- [x] `scripts/staff-user.js` CLI (add / passwd / disable / enable / list)
+- [x] Tests: `test/staffAuth.test.js` (unit) + staff + claim sections in `test/account.mysql.test.js`
+- [x] Frontend `/equipe`: login, queue tabs, order detail, cancel dialog (French/Arabic, lazy chunk + own CSS)
+- [x] README + `.env.example` + schema updated
+- [ ] Convert-to-till-sale / till consuming a web hold: still a Products Manager concern (delivering here decrements stock itself)
+
+## Order claiming + reset delivery
+- [x] Guest orders attached at sign-up when e-mail or phone matches (`claimGuestOrders` → `claimed_orders` → welcome toast)
+- [x] Reset links: Resend e-mail (RESEND_API_KEY + SHOP_RESET_FROM) → webhook gateway → server log, in that order
+- [ ] Real provider keys: add RESEND_API_KEY/SHOP_RESET_FROM or SHOP_RESET_WEBHOOK_URL in production (dev `.env` stays on the console channel)
+- [ ] `/commandes`: signed-out shoppers see a Se connecter CTA above the lookup form; signed-in with no orders sees the empty state + a "Suivre par numéro" link instead of the form

@@ -3,7 +3,7 @@ import { type FormEvent, useRef, useState } from "react";
 import { AuthBand, AuthField, AuthShell, authInputProps } from "../components/AuthShell";
 import { ViewLink } from "../components/InfoKit";
 import { useDocumentTitle, useShop } from "../lib/context";
-import { LIVE_ORDERING, isEmail, normalisePhone } from "../lib/shop";
+import { type Customer, LIVE_ORDERING, isEmail, normalisePhone } from "../lib/shop";
 
 type Mode = "login" | "signup";
 type FieldKey = "name" | "email" | "phone" | "password";
@@ -65,10 +65,20 @@ function AuthPage({ mode }: { mode: Mode }) {
     setBusy(true);
     try {
       const digits = phone.trim() ? normalisePhone(phone) : null;
-      const user = signingUp
-        ? await signup({ name: name.trim(), email: email.trim(), phone: digits || "", password })
-        : await login({ email: email.trim(), password });
-      notify({ tone: "ok", title: fill(t.authWelcome, { name: user.name }), text: t.authWelcomeText });
+      let user: Customer;
+      let claimedOrders = 0;
+      if (signingUp) {
+        const created = await signup({ name: name.trim(), email: email.trim(), phone: digits || "", password });
+        user = created.user;
+        claimedOrders = created.claimedOrders;
+      } else {
+        user = await login({ email: email.trim(), password });
+      }
+      notify({
+        tone: "ok",
+        title: fill(t.authWelcome, { name: user.name }),
+        text: claimedOrders > 0 ? fill(t.authClaimedOrders, { count: claimedOrders }) : t.authWelcomeText,
+      });
       nav("orders");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : t.errNetwork);

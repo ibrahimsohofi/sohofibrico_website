@@ -18,6 +18,11 @@ const {EMAIL_PATTERN, normaliseEmail, resolveCustomer} = require("./customerAuth
 
 const ORDER_STATUSES = ["pending", "confirmed", "shipped", "delivered", "cancelled"];
 const MAX_LINES = 100;
+// Module scope (not per registration) so the staff back office can drop it after a stock change.
+let catalogCache = null;
+const invalidateShopCatalog = () => {
+    catalogCache = null;
+};
 const ORDERS_PER_CUSTOMER = 50;
 const CATALOG_CACHE_MS = 5 * 1000;
 const ORDER_RATE_LIMIT = {windowMs: 10 * 60 * 1000, max: 8};
@@ -102,6 +107,58 @@ const ensureShopTables = async (pool) => {
         CONSTRAINT fk_shop_reservations_order FOREIGN KEY (order_id) REFERENCES shop_orders(id) ON DELETE CASCADE
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
+    await pool.execute(`
+      CREATE TABLE IF NOT EXISTS shop_order_events (
+        id BIGINT AUTO_INCREMENT PRIMARY KEY,
+        order_id INT NOT NULL,
+        type ENUM('created','confirmed','shipped','delivered','cancelled','expired','note') NOT NULL,
+        note VARCHAR(500) NULL,
+        actor_id INT NULL,
+        actor_name VARCHAR(160) NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_shop_order_events_order (order_id, id),
+        INDEX idx_shop_order_events_type (type, created_at),
+        CONSTRAINT fk_shop_order_events_order FOREIGN KEY (order_id) REFERENCES shop_orders(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+};
+
+/**
+ * Append an audit row to an order's history. `executor` may be a pool or a transaction
+ * connection, so the event lands in the same transaction as the state change it describes.
+ */
+const recordOrderEvent = (executor, {orderId, type, note = null, actorId = null, actorName = null}) =>
+    executor.execute(
+        "INSERT INTO shop_order_events (order_id, type, note, actor_id, actor_name) VALUES (?, ?, ?, ?, ?)",
+        [orderId, type, note ? String(note).slice(0, 500) : null, actorId, actorName]
+    );
+
+/**
+ * Attach orders a shopper placed as a guest to the account they just created. Only
+ * unlinked orders (`customer_id IS NULL`) whose e-mail or phone matches the account's are
+ * taken; an order that already belongs to an account is never moved. Returns the count.
+ * The match is on unverified contact details, so treat it as a convenience, not proof of identity.
+ */
+const claimGuestOrders = async (executor, account) => {
+    const email = account.email ? String(account.email).trim().toLowerCase() : "";
+    const phone = normalisePhone(account.phone);
+    const matches = [];
+    const params = [Number(account.id)];
+    if (email) {
+        matches.push("(customer_email IS NOT NULL AND LOWER(customer_email) = ?)");
+        params.push(email);
+    }
+    if (phone) {
+        matches.push("customer_phone = ?");
+        params.push(phone);
+    }
+    if (matches.length === 0) return 0;
+    const [result] = await executor.execute(
+        `UPDATE shop_orders SET customer_id = ?
+         WHERE customer_id IS NULL AND (${matches.join(" OR ")})`,
+        params
+    );
+    return Number(result.affectedRows) || 0;
 };
 
 /** Return currently active held quantities for product IDs. Call after locking product rows in writes. */
@@ -115,7 +172,7 @@ const activeReservationQuantities = async (executor, productIds) => {
          WHERE r.product_id IN (${placeholders})
            AND r.status = 'reserved'
            AND r.expires_at > UTC_TIMESTAMP()
-           AND o.status IN ('pending','confirmed')
+           AND o.status IN ('pending','confirmed','shipped')
          GROUP BY r.product_id`,
         productIds
     );
@@ -154,6 +211,7 @@ const expireShopReservations = async (pool, batchSize = EXPIRY_BATCH_SIZE) => {
                 "UPDATE shop_orders SET status = 'cancelled' WHERE id = ? AND status = 'pending' AND reservation_expires_at <= UTC_TIMESTAMP()",
                 [order.id]
             );
+            await recordOrderEvent(connection, {orderId: order.id, type: "expired", note: "Stock hold expired"});
         }
         await connection.commit();
         return orders.length;
@@ -365,7 +423,6 @@ const createRateLimiter = ({windowMs, max}) => {
  * @param {() => import("mysql2/promise").Pool} getPool
  */
 const registerShopRoutes = (app, getPool) => {
-    let catalogCache = null;
     const allowOrder = createRateLimiter(ORDER_RATE_LIMIT);
     const allowLookup = createRateLimiter(LOOKUP_RATE_LIMIT);
     const allowAccountOrders = createRateLimiter(ACCOUNT_ORDERS_RATE_LIMIT);
@@ -574,6 +631,11 @@ const registerShopRoutes = (app, getPool) => {
                     [insertId, line.product_id, line.quantity, expiresAt]
                 );
             }
+            await recordOrderEvent(connection, {
+                orderId: insertId,
+                type: "created",
+                note: order.customerId ? "Commande passée depuis un compte client" : "Commande passée en invité"
+            });
             await connection.commit();
             catalogCache = null;
             const saved = await loadOrder(pool, "id = ?", [insertId]);
@@ -656,6 +718,11 @@ module.exports = {
     normaliseOrder,
     normaliseExpectedQuote,
     expectedQuoteMatches,
+    recordOrderEvent,
+    claimGuestOrders,
+    invalidateShopCatalog,
+    asUtcDateTime,
+    asUtcIso,
     ORDER_STATUSES,
     EXPIRY_INTERVAL_MS
 };

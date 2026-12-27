@@ -33,7 +33,7 @@ const {
     PASSWORD_MAX
 } = require("./authCore");
 const {SECRET_MIN, EMAIL_MAX, normaliseEmail, authSecret, customerFromToken} = require("./customerAuth");
-const {normalisePhone} = require("./shopRoutes");
+const {claimGuestOrders, normalisePhone} = require("./shopRoutes");
 
 const TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60;
 const SIGNUP_RATE_LIMIT = {windowMs: 10 * 60 * 1000, max: 7};
@@ -152,16 +152,82 @@ const resetLinkFor = (token, env = process.env) => {
     return `${origin}${RESET_PATH}?token=${encodeURIComponent(token)}`;
 };
 
-/** Which channel reset links go out through: a configured webhook, or the server log in dev. */
-const resetDeliveryChannel = (env = process.env) =>
-    String(env.SHOP_RESET_WEBHOOK_URL || "").trim() ? "webhook" : "console";
+const RESEND_DEFAULT_BASE = "https://api.resend.com";
+
+/**
+ * Which channel reset links go out through, in order of preference:
+ *   "email"    RESEND_API_KEY + SHOP_RESET_FROM are set: the API e-mails the link itself
+ *   "webhook"  SHOP_RESET_WEBHOOK_URL is set: the link is POSTed to that gateway
+ *              (e-mail relay, SMS or WhatsApp gateway, automation)
+ *   "console"  nothing is configured: the link only reaches the server log (development)
+ */
+const resetDeliveryChannel = (env = process.env) => {
+    if (String(env.RESEND_API_KEY || "").trim() && String(env.SHOP_RESET_FROM || "").trim()) return "email";
+    if (String(env.SHOP_RESET_WEBHOOK_URL || "").trim()) return "webhook";
+    return "console";
+};
+
+/** Plain-text + HTML body of the reset e-mail (French, the shop's reference language). */
+const resetEmail = ({link, expiresMinutes}) => ({
+    subject: "SOHOFI BRICO — Réinitialiser votre mot de passe",
+    text: [
+        "Bonjour,",
+        "",
+        "Vous avez demandé à réinitialiser le mot de passe de votre compte SOHOFI BRICO.",
+        `Ouvrez ce lien pour choisir un nouveau mot de passe : ${link}`,
+        `Le lien est valable ${expiresMinutes} minutes et ne fonctionne qu’une seule fois.`,
+        "Si vous n’êtes pas à l’origine de cette demande, ignorez cet e-mail : votre mot de passe reste inchangé.",
+        "",
+        "SOHOFI BRICO — Matériaux, outillage et fournitures"
+    ].join("\n"),
+    html: [
+        "<div style=\"font-family:Arial,Helvetica,sans-serif;color:#0B2340;line-height:1.5\">",
+        "<p>Bonjour,</p>",
+        "<p>Vous avez demandé à réinitialiser le mot de passe de votre compte <strong>SOHOFI BRICO</strong>.</p>",
+        `<p><a href="${link}" style="display:inline-block;padding:12px 20px;background:#F76B03;color:#0B2340;font-weight:700;text-decoration:none;border-radius:4px">Choisir un nouveau mot de passe</a></p>`,
+        `<p style=\"font-size:13px\">Le lien est valable ${expiresMinutes} minutes et ne fonctionne qu’une seule fois.<br>Si le bouton ne fonctionne pas, copiez ce lien : <span style=\"word-break:break-all\">${link}</span></p>`,
+        "<p style=\"font-size:13px\">Si vous n’êtes pas à l’origine de cette demande, ignorez cet e-mail : votre mot de passe reste inchangé.</p>",
+        "<p style=\"font-size:13px;color:#5c6774\">SOHOFI BRICO — Matériaux, outillage et fournitures</p>",
+        "</div>"
+    ].join("")
+});
+
+/** Send the reset e-mail through the Resend HTTP API. Returns true when Resend accepted it. */
+const sendResetEmail = async ({to, link, expiresMinutes}, env) => {
+    const base = String(env.RESEND_API_BASE || RESEND_DEFAULT_BASE).replace(/\/+$/, "");
+    const message = resetEmail({link, expiresMinutes});
+    try {
+        const response = await fetch(`${base}/emails`, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${String(env.RESEND_API_KEY).trim()}`
+            },
+            body: JSON.stringify({
+                from: String(env.SHOP_RESET_FROM).trim(),
+                to: [to],
+                subject: message.subject,
+                text: message.text,
+                html: message.html
+            })
+        });
+        if (response.ok) return true;
+        console.error(`Reset e-mail provider answered ${response.status}; trying the next channel`);
+    } catch (error) {
+        console.error("Reset e-mail send failed:", error.message);
+    }
+    return false;
+};
 
 /**
  * Hand a reset link to the configured gateway. Returns the channel that actually took it:
- * "webhook" when the gateway accepted the payload, "console" when the link only reached the
- * server log (development, or a gateway that did not answer 2xx).
+ * "email" (Resend accepted the message), "webhook" (the gateway accepted the payload), or
+ * "console" when the link only reached the server log (development, or every gateway failed).
  */
 const deliverResetLink = async ({to, link, expiresMinutes}, env = process.env) => {
+    if (String(env.RESEND_API_KEY || "").trim() && String(env.SHOP_RESET_FROM || "").trim()) {
+        if (await sendResetEmail({to, link, expiresMinutes}, env)) return "email";
+    }
     const webhook = String(env.SHOP_RESET_WEBHOOK_URL || "").trim();
     if (webhook) {
         try {
@@ -233,7 +299,20 @@ const registerAuthRoutes = (app, getPool, options = {}) => {
                 throw error;
             }
             const created = {id: insertId, name, email, phone, token_version: 1, created_at: new Date()};
-            res.status(201).json({success: true, token: issueToken(created, secret), user: publicCustomer(created)});
+            // Orders this shopper placed as a guest with the same e-mail or phone now belong to the account.
+            // A failure here must not lose the account: the sign-up already succeeded.
+            let claimedOrders = 0;
+            try {
+                claimedOrders = await claimGuestOrders(getPool(), created);
+            } catch (error) {
+                console.error("Shop signup guest-order claim error:", error.message);
+            }
+            res.status(201).json({
+                success: true,
+                token: issueToken(created, secret),
+                user: publicCustomer(created),
+                claimed_orders: claimedOrders
+            });
         } catch (error) {
             console.error("Shop signup error:", error);
             res.status(500).json({success: false, error: "Le compte n'a pas pu être créé"});
@@ -422,6 +501,7 @@ module.exports = {
     hashResetToken,
     resetLinkFor,
     resetDeliveryChannel,
+    resetEmail,
     deliverResetLink,
     PASSWORD_MESSAGES,
     TOKEN_TTL_SECONDS,

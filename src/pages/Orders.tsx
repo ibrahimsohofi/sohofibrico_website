@@ -1,4 +1,17 @@
-import { ArrowRight, Banknote, Check, ChevronRight, LogOut, MessageCircle, Package, RefreshCw, Search, Store, Truck } from "lucide-react";
+import {
+  ArrowRight,
+  Banknote,
+  Check,
+  ChevronRight,
+  LogIn,
+  LogOut,
+  MessageCircle,
+  Package,
+  RefreshCw,
+  Search,
+  Store,
+  Truck,
+} from "lucide-react";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { CopyButton, Kicker, StatusTimeline } from "../components/Primitives";
 import { Barcode } from "../components/ProductVisual";
@@ -196,12 +209,19 @@ export function OrdersPage() {
     customer,
     logout,
     loadMyOrders,
+    myOrders,
+    myOrdersState,
   } = useShop();
   useDocumentTitle(customer && !successOrder ? t.titleMyOrders : t.titleOrders);
   // Signed-in shoppers get their account's orders; guests only have number + phone lookup.
   useEffect(() => {
     if (customer) void loadMyOrders();
   }, [customer, loadMyOrders]);
+  // A signed-in shopper with no orders yet gets a call-to-action instead of the lookup form;
+  // the lookup form is still one click away for an old guest order.
+  const emptyAccount = Boolean(customer) && myOrdersState === "ready" && myOrders.length === 0;
+  const [lookupOpen, setLookupOpen] = useState(false);
+  const showLookup = !emptyAccount || lookupOpen;
   const [number, setNumber] = useState("");
   const [phone, setPhone] = useState("");
   const [prefilled, setPrefilled] = useState("");
@@ -299,8 +319,34 @@ export function OrdersPage() {
             </div>
           ) : (
             <>
+              {!customer && (
+                <div className="orders-cta">
+                  <div className="orders-cta-copy">
+                    <b>{t.ordersSignInCtaTitle}</b>
+                    <p>{t.ordersSignInCtaText}</p>
+                  </div>
+                  <div className="orders-cta-actions">
+                    <button type="button" className="btn btn-primary" onClick={() => nav("login")}>
+                      <LogIn size={17} strokeWidth={2.2} />
+                      {t.ordersSignInBtn}
+                    </button>
+                    <button type="button" className="btn btn-ghost" onClick={() => nav("signup")}>
+                      {t.ordersCreateAccountBtn}
+                    </button>
+                  </div>
+                </div>
+              )}
               {customer && <AccountOrders />}
-              <form className="track-card" onSubmit={submit} noValidate>
+              {emptyAccount && !lookupOpen && (
+                <p className="orders-lookup-offer">
+                  {t.ordersOldGuestLookup}{" "}
+                  <button type="button" className="link-quiet" onClick={() => setLookupOpen(true)}>
+                    {t.ordersLookupOpenBtn}
+                  </button>
+                </p>
+              )}
+              {showLookup && (
+              <form className="track-card orders-lookup" onSubmit={submit} noValidate>
                 <div className="track-card-band">
                   <span>{t.track}</span>
                   <span>SOHOFI · N° ____</span>
@@ -375,6 +421,7 @@ export function OrdersPage() {
                   </div>
                 </div>
               </form>
+              )}
               {found && <Receipt order={found} />}
             </>
           )}

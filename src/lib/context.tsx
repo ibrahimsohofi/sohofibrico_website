@@ -20,6 +20,7 @@ import {
   type Order,
   PAGE_PATHS,
   type Product,
+  STAFF_PATH,
   STORAGE_KEYS,
   type View,
   fill,
@@ -173,13 +174,15 @@ function useShopState() {
           ? `/catalogue${filtersToSearch(filtersRef.current)}`
           : next === "orders"
             ? "/commandes"
-            : isAuthView(next)
-              ? AUTH_PATHS[next]
-              : isInfoView(next)
-                ? PAGE_PATHS[next]
-                : next === "notFound"
-                  ? `${location.pathname}${location.search}`
-                  : "/";
+            : next === "staff"
+              ? STAFF_PATH
+              : isAuthView(next)
+                ? AUTH_PATHS[next]
+                : isInfoView(next)
+                  ? PAGE_PATHS[next]
+                  : next === "notFound"
+                    ? `${location.pathname}${location.search}`
+                    : "/";
     if (`${location.pathname}${location.search}` !== url) history.pushState({}, "", url);
     setView(next);
     setProductId(next === "product" ? (id ?? null) : null);
@@ -433,7 +436,8 @@ function useShopState() {
     const data = await authRequest("signup", input);
     if (!isCustomer(data.user) || typeof data.token !== "string") throw authFailed(t.errNetwork);
     keepAuth(data.token, data.user);
-    return data.user;
+    // Guest orders the API matched by e-mail or phone are now attached to the new account.
+    return { user: data.user, claimedOrders: Number(data.claimed_orders) || 0 };
   };
   const login = async (input: { email: string; password: string }) => {
     const data = await authRequest("login", input);

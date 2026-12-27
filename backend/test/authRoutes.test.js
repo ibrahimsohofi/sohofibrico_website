@@ -25,6 +25,8 @@ const createFakeDb = () => {
     const customers = [];
     const resets = [];
     const statements = [];
+    // Guest orders a sign-up may claim, so the tests can assert the match really ran.
+    const orders = [];
     let nextCustomerId = 1;
     let nextResetId = 1;
     const utcNow = () => new Date().toISOString().slice(0, 19).replace("T", " ");
@@ -81,6 +83,26 @@ const createFakeDb = () => {
             resets.push(row);
             return [{insertId: row.id, affectedRows: 1}, []];
         }
+        if (/^UPDATE shop_orders SET customer_id = \? WHERE customer_id IS NULL AND/i.test(statement)) {
+            const [customerId, ...matches] = params;
+            const clause = statement.slice(statement.indexOf("("), statement.lastIndexOf(")") + 1);
+            const wanted = clause.match(/LOWER\(customer_email\) = \?|customer_phone = \?/g) || [];
+            let matched = 0;
+            for (const order of orders) {
+                if (order.customer_id !== null) continue;
+                const hit = wanted.some((clauseText, index) => {
+                    const value = matches[index];
+                    return /email/i.test(clauseText)
+                        ? order.customer_email && order.customer_email.toLowerCase() === value.toLowerCase()
+                        : order.customer_phone === value;
+                });
+                if (hit) {
+                    order.customer_id = Number(customerId);
+                    matched += 1;
+                }
+            }
+            return [{affectedRows: matched}, []];
+        }
         if (/^SELECT id, customer_id FROM shop_password_resets WHERE token_hash = \? AND used_at IS NULL AND expires_at > UTC_TIMESTAMP\(\)/i.test(statement)) {
             const now = utcNow();
             const rows = resets
@@ -102,6 +124,7 @@ const createFakeDb = () => {
         pool: {execute, getConnection: async () => connection},
         customers,
         resets,
+        orders,
         statements,
         utcNow
     };
@@ -267,6 +290,34 @@ test("sign-up, sign-in, session check and sign-out work together", async () => {
 
         // Logout without a usable token is a no-op success (client already signed out).
         assert.equal((await post(`${base}/api/shop/auth/logout`, {})).status, 200);
+    });
+});
+
+test("sign-up claims guest orders that share the account's e-mail or phone", async () => {
+    const db = createFakeDb();
+    db.orders.push(
+        {order_number: "WEB-1", customer_email: "Sara@Example.MA", customer_phone: "0699999999", customer_id: null},
+        {order_number: "WEB-2", customer_email: null, customer_phone: "0612345678", customer_id: null},
+        {order_number: "WEB-3", customer_email: "someone@else.ma", customer_phone: "0611111111", customer_id: null},
+        {order_number: "WEB-4", customer_email: "sara@example.ma", customer_phone: "0612345678", customer_id: 99}
+    );
+    await withServer(db.pool, {secret: SECRET}, async (base) => {
+        const signup = await post(`${base}/api/shop/auth/signup`, SIGNUP);
+        assert.equal(signup.status, 201);
+        const body = await signup.json();
+        assert.equal(body.claimed_orders, 2, "one order matched by e-mail and one by phone");
+        assert.deepEqual(
+            db.orders.map((order) => [order.order_number, order.customer_id]),
+            [["WEB-1", body.user.id], ["WEB-2", body.user.id], ["WEB-3", null], ["WEB-4", 99]],
+            "unrelated and already-linked orders are left alone"
+        );
+        // A second account with neither matching detail claims nothing.
+        const second = await post(`${base}/api/shop/auth/signup`, {
+            name: "Other Person",
+            email: "other@example.ma",
+            password: "another long password"
+        });
+        assert.equal((await second.json()).claimed_orders, 0);
     });
 });
 
@@ -484,6 +535,95 @@ test("with SHOP_RESET_WEBHOOK_URL the link is POSTed to the gateway and still re
         });
     } finally {
         await new Promise((resolve) => gateway.close(resolve));
+    }
+});
+
+test("with Resend configured the reset link is e-mailed by the API itself", async () => {
+    const db = createFakeDb();
+    const sent = [];
+    const provider = http.createServer((req, res) => {
+        let body = "";
+        req.on("data", (chunk) => {
+            body += chunk;
+        });
+        req.on("end", () => {
+            sent.push({method: req.method, url: req.url, auth: req.headers.authorization, body: JSON.parse(body)});
+            res.writeHead(200, {"Content-Type": "application/json"});
+            res.end('{"id":"email_1"}');
+        });
+    });
+    provider.listen(0, "127.0.0.1");
+    await once(provider, "listening");
+    const env = {
+        RESEND_API_KEY: "re_test_key",
+        SHOP_RESET_FROM: "SOHOFI BRICO <no-reply@sohofi.ma>",
+        RESEND_API_BASE: `http://127.0.0.1:${provider.address().port}`,
+        SHOP_STOREFRONT_URL: "https://shop.example.ma"
+    };
+
+    try {
+        await withServer(db.pool, {secret: SECRET, env}, async (base) => {
+            await post(`${base}/api/shop/auth/signup`, SIGNUP);
+            const logs = await capturingLogs(async (lines) => {
+                const response = await post(`${base}/api/shop/auth/forgot`, {email: "sara@example.ma"});
+                assert.equal(response.status, 200);
+                assert.deepEqual(await response.json(), {success: true, delivery: "email"});
+                assert.equal(lines.length, 0, "an e-mailed link is not written to the server log");
+            });
+            assert.equal(logs.length, 0);
+
+            assert.equal(sent.length, 1);
+            assert.equal(sent[0].method, "POST");
+            assert.equal(sent[0].url, "/emails");
+            assert.equal(sent[0].auth, "Bearer re_test_key");
+            assert.equal(sent[0].body.from, "SOHOFI BRICO <no-reply@sohofi.ma>");
+            assert.deepEqual(sent[0].body.to, ["sara@example.ma"]);
+            assert.match(sent[0].body.subject, /mot de passe/i);
+            const link = /https:\/\/shop\.example\.ma\/reinitialiser-mot-de-passe\?token=([A-Za-z0-9_%-]+)/.exec(sent[0].body.text)[0];
+            assert.ok(sent[0].body.html.includes(link), "the HTML body carries the same link");
+            const token = decodeURIComponent(/token=([^&\s"]+)/.exec(link)[1]);
+
+            const reset = await post(`${base}/api/shop/auth/reset`, {token, password: "new long password"});
+            assert.equal(reset.status, 200);
+            const login = await post(`${base}/api/shop/auth/login`, {email: "sara@example.ma", password: "new long password"});
+            assert.equal(login.status, 200);
+        });
+    } finally {
+        await new Promise((resolve) => provider.close(resolve));
+    }
+});
+
+test("an e-mail provider failure falls through to the webhook, then to the server log", async () => {
+    const db = createFakeDb();
+    const provider = http.createServer((_req, res) => {
+        res.writeHead(500, {"Content-Type": "application/json"});
+        res.end('{"error":"boom"}');
+    });
+    provider.listen(0, "127.0.0.1");
+    await once(provider, "listening");
+    const env = {
+        RESEND_API_KEY: "re_test_key",
+        SHOP_RESET_FROM: "SOHOFI BRICO <no-reply@sohofi.ma>",
+        RESEND_API_BASE: `http://127.0.0.1:${provider.address().port}`
+    };
+    const originalError = console.error;
+    console.error = () => {};
+    try {
+        await withServer(db.pool, {secret: SECRET, env}, async (base) => {
+            await post(`${base}/api/shop/auth/signup`, SIGNUP);
+            const token = await capturingLogs(async (lines) => {
+                const response = await post(`${base}/api/shop/auth/forgot`, {email: "sara@example.ma"});
+                // The public answer names the primary channel; the fallback stays server-side.
+                assert.deepEqual(await response.json(), {success: true, delivery: "email"});
+                return tokenFromLogs(lines);
+            });
+            assert.ok(token, "when every gateway fails the link still reaches the server log");
+            const reset = await post(`${base}/api/shop/auth/reset`, {token, password: "new long password"});
+            assert.equal(reset.status, 200);
+        });
+    } finally {
+        console.error = originalError;
+        await new Promise((resolve) => provider.close(resolve));
     }
 });
 
