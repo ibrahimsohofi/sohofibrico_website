@@ -90,7 +90,11 @@ const shopSettings = (env = process.env) => ({
     // Whether /uploads can actually be served (the API sets SHOP_IMAGES_AVAILABLE from its uploads
     // folder, or the storefront sets VITE_SHOP_IMAGE_BASE). The SPA skips the product photos when
     // false, so it renders the shelf-label tile without firing hundreds of doomed image requests.
-    images_available: String(env.SHOP_IMAGES_AVAILABLE ?? "1") !== "0"
+    images_available: String(env.SHOP_IMAGES_AVAILABLE ?? "1") !== "0",
+    // Delivery estimate shown before checkout (cart + checkout summary). Empty -> the storefront's
+    // own localized default.
+    delivery_estimate: String(env.SHOP_DELIVERY_ESTIMATE ?? "").trim(),
+    delivery_estimate_ar: String(env.SHOP_DELIVERY_ESTIMATE_AR ?? "").trim()
 });
 
 /** Delivery fee for a subtotal: free from `free_delivery_from` (0 = never free) and for pickup. */

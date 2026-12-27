@@ -1,11 +1,14 @@
-import { AlertTriangle, ArrowRight, Check, Store, Truck, UserRound, X } from "lucide-react";
-import { type FormEvent, useRef, useState } from "react";
+import { AlertTriangle, ArrowRight, Check, Clock, Store, Truck, UserRound, X } from "lucide-react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { type CheckoutSession, useShop } from "../lib/context";
+import type { Dict } from "../lib/i18n";
 import {
   API,
   type CartLine,
+  LIVE_ORDERING,
   STORAGE_KEYS,
   type ServerQuote,
+  fill,
   isEmail,
   makeKey,
   money,
@@ -23,6 +26,82 @@ type Method = "delivery" | "pickup";
 type Fields = { name: string; phone: string; email: string; city: string; address: string; notes: string };
 type FieldErrors = Partial<Record<keyof Fields, string>>;
 const EMPTY: Fields = { name: "", phone: "", email: "", city: "", address: "", notes: "" };
+
+/** Promo quote as the API prices it: `discount` and `total` are already in MAD. */
+type PromoQuote = {
+  code: string;
+  kind: "percent" | "fixed";
+  value: number;
+  discount: number;
+  subtotal: number;
+  delivery_fee: number;
+  total: number;
+};
+/** A promo code remembered together with the basket + method it was priced against. */
+type AppliedPromo = PromoQuote & { method: Method; key: string };
+type PromoOutcome =
+  | { ok: true; promo: PromoQuote }
+  | { ok: false; code: string; min_subtotal?: number };
+
+/** Prices a promo code against the basket. Never throws: refusals become outcomes. */
+async function validatePromo(
+  code: string,
+  items: { product_id: number; quantity: number }[],
+  method: Method,
+): Promise<PromoOutcome> {
+  if (!API) return { ok: false, code: "OFFLINE" };
+  try {
+    const res = await fetch(`${API}/api/shop/promo/validate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code, items, delivery_method: method }),
+    });
+    const data = await res.json().catch(() => ({}));
+    const quote = data?.promo;
+    if (res.ok && data?.success && quote && Number.isFinite(Number(quote.discount))) {
+      return {
+        ok: true,
+        promo: {
+          code: typeof quote.code === "string" && quote.code ? quote.code : code,
+          kind: quote.kind === "fixed" ? "fixed" : "percent",
+          value: Number(quote.value) || 0,
+          discount: Number(quote.discount) || 0,
+          subtotal: Number(quote.subtotal) || 0,
+          delivery_fee: Number(quote.delivery_fee) || 0,
+          total: Number(quote.total) || 0,
+        },
+      };
+    }
+    return {
+      ok: false,
+      code: typeof data?.code === "string" ? data.code : "",
+      min_subtotal: typeof data?.min_subtotal === "number" ? data.min_subtotal : undefined,
+    };
+  } catch {
+    return { ok: false, code: "NETWORK" };
+  }
+}
+
+/** Shopper-facing copy for a refused code. */
+function promoFailure(outcome: { code: string; min_subtotal?: number }, t: Dict): string {
+  if (outcome.code === "PROMO_EXPIRED") return t.promoExpired;
+  if (outcome.code === "PROMO_USED_UP") return t.promoUsedUp;
+  if (outcome.code === "PROMO_MIN_SUBTOTAL" || outcome.min_subtotal !== undefined) {
+    return fill(t.promoMinSubtotal, { amount: money(outcome.min_subtotal ?? 0), currency: t.currency });
+  }
+  return t.promoInvalid;
+}
+
+/** Delivery estimate for the active language; the shop's own text wins over the default copy. */
+function estimateText(
+  settings: { delivery_estimate?: string; delivery_estimate_ar?: string } | undefined,
+  lang: string,
+  fallback: string,
+) {
+  const fr = settings?.delivery_estimate?.trim() || "";
+  const ar = settings?.delivery_estimate_ar?.trim() || "";
+  return (lang === "ar" ? ar || fr : fr) || fallback;
+}
 
 export function CheckoutPanel() {
   const { checkout, closeCheckout } = useShop();
@@ -68,15 +147,42 @@ function CheckoutForm({ session }: { session: CheckoutSession }) {
   const [reviewAccepted, setReviewAccepted] = useState(!session.reviewRequired);
   const [serverQuote, setServerQuote] = useState<ServerQuote | null>(null);
   const [storageWarning, setStorageWarning] = useState(false);
+  const [promoInput, setPromoInput] = useState("");
+  // The applied code carries the exact basket + method it was priced for, so a stale
+  // quote never leaks a discount onto a basket it was not computed for.
+  const [promo, setPromo] = useState<AppliedPromo | null>(null);
+  const [promoBusy, setPromoBusy] = useState(false);
+  const [promoError, setPromoError] = useState("");
+  const promoTicketRef = useRef(0);
   const attemptRef = useRef<{ signature: string; key: string } | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
 
   const pickupEnabled = !!settings?.pickup_enabled;
   const fee = method === "pickup" ? 0 : deliveryFee;
   const activeQuote = serverQuote?.delivery_method === method ? serverQuote : null;
-  const shownSubtotal = activeQuote?.subtotal ?? subtotal;
-  const shownFee = activeQuote?.delivery_fee ?? fee;
-  const shownTotal = activeQuote?.total ?? round2(subtotal + fee);
+  // Serialised basket: a re-price only fires when the lines or quantities really moved.
+  const cartKey = cart.map((line) => `${line.product.id}:${line.quantity}`).join("|");
+  // Basket aggregated per product, in the shape the API quotes and validates against.
+  const quoteItems = [
+    ...cart
+      .reduce((byId, line) => {
+        const id = line.product.id;
+        const current = byId.get(id);
+        byId.set(id, {
+          product_id: id,
+          quantity: (current?.quantity || 0) + line.quantity,
+          unit_price: round2(line.product.price),
+        });
+        return byId;
+      }, new Map<number, { product_id: number; quantity: number; unit_price: number }>())
+      .values(),
+  ].sort((a, b) => a.product_id - b.product_id);
+  const appliedPromo = promo && promo.method === method && promo.key === cartKey ? promo : null;
+  // A code is on file but its numbers belong to a previous basket: wait for the re-price.
+  const promoStale = Boolean(promo) && !appliedPromo;
+  const shownSubtotal = appliedPromo?.subtotal ?? activeQuote?.subtotal ?? subtotal;
+  const shownFee = appliedPromo?.delivery_fee ?? activeQuote?.delivery_fee ?? fee;
+  const shownTotal = appliedPromo?.total ?? activeQuote?.total ?? round2(subtotal + fee);
   const itemCount = cart.reduce((sum, line) => sum + line.quantity, 0);
 
   const errors: FieldErrors = {};
@@ -107,25 +213,100 @@ function CheckoutForm({ session }: { session: CheckoutSession }) {
     }
   };
 
-  const expectedQuote = activeQuote || {
+  /** Applies the typed code; the API prices it, so a refusal never touches the totals. */
+  async function applyPromo() {
+    const code = promoInput.trim();
+    if (!code || !LIVE_ORDERING || promoBusy) return;
+    const ticket = promoTicketRef.current + 1;
+    promoTicketRef.current = ticket;
+    setPromoBusy(true);
+    setPromoError("");
+    const outcome = await validatePromo(
+      code,
+      quoteItems.map((item) => ({ product_id: item.product_id, quantity: item.quantity })),
+      method,
+    );
+    // A newer request (another code, a re-price, a removal) owns the state now.
+    if (ticket !== promoTicketRef.current) return;
+    setPromoBusy(false);
+    if (!outcome.ok) {
+      setPromo(null);
+      setPromoError(promoFailure(outcome, t));
+      return;
+    }
+    setPromo({ ...outcome.promo, method, key: cartKey });
+    setPromoInput(outcome.promo.code);
+    // The code re-prices the basket from the API's own numbers: an older quote is superseded,
+    // and the discounted total is shown right here, so the review gate can stand down.
+    setServerQuote(null);
+    setReviewRequired(false);
+    setReviewAccepted(true);
+    setOrderError("");
+  }
+
+  // Enter in the promo field prices the code; it must never submit the whole order.
+  const onPromoKey = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    void applyPromo();
+  };
+
+  const removePromo = () => {
+    promoTicketRef.current += 1;
+    setPromo(null);
+    setPromoBusy(false);
+    setPromoError("");
+    setPromoInput("");
+  };
+
+  // The basket or the delivery method moved under an applied code: re-price it, and drop the
+  // code when the API refuses it. The request id makes out-of-order answers harmless and the
+  // "still matches" guard keeps the effect from re-firing on its own result.
+  useEffect(() => {
+    if (!promo) return;
+    if (promo.method === method && promo.key === cartKey) return;
+    const ticket = promoTicketRef.current + 1;
+    promoTicketRef.current = ticket;
+    if (!cart.length) {
+      // Nothing left to discount: forget the code without a scary message.
+      setPromo(null);
+      setPromoError("");
+      return;
+    }
+    let alive = true;
+    void (async () => {
+      const outcome = await validatePromo(
+        promo.code,
+        cart.map((line) => ({ product_id: line.product.id, quantity: line.quantity })),
+        method,
+      );
+      if (!alive || ticket !== promoTicketRef.current) return;
+      if (!outcome.ok) {
+        setPromo(null);
+        setPromoError(promoFailure(outcome, t));
+        return;
+      }
+      setPromo({ ...outcome.promo, method, key: cartKey });
+      setPromoInput(outcome.promo.code);
+      setPromoError("");
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [promo, method, cartKey, cart, t]);
+
+  // Once a code is applied its server numbers replace every other quote; without one the last
+  // QUOTE_CHANGED quote wins over the local estimate.
+  const baseQuote = appliedPromo ? null : activeQuote;
+  const expectedQuote = {
     delivery_method: method,
-    items: [
-      ...cart
-        .reduce((byId, line) => {
-          const id = line.product.id;
-          const current = byId.get(id);
-          byId.set(id, {
-            product_id: id,
-            quantity: (current?.quantity || 0) + line.quantity,
-            unit_price: round2(line.product.price),
-          });
-          return byId;
-        }, new Map<number, { product_id: number; quantity: number; unit_price: number }>())
-        .values(),
-    ].sort((a, b) => a.product_id - b.product_id),
-    subtotal,
-    delivery_fee: round2(fee),
-    total: round2(subtotal + fee),
+    items: baseQuote?.items?.length
+      ? baseQuote.items.map(({ product_id, quantity, unit_price }) => ({ product_id, quantity, unit_price }))
+      : quoteItems,
+    subtotal: appliedPromo?.subtotal ?? baseQuote?.subtotal ?? subtotal,
+    discount: appliedPromo?.discount ?? 0,
+    delivery_fee: appliedPromo?.delivery_fee ?? baseQuote?.delivery_fee ?? round2(fee),
+    total: appliedPromo?.total ?? baseQuote?.total ?? round2(subtotal + fee),
   };
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -140,11 +321,18 @@ function CheckoutForm({ session }: { session: CheckoutSession }) {
       setOrderError(t.quoteConfirmationRequired);
       return;
     }
+    if (promoStale) {
+      // A code is being re-priced against the new basket: never order at the wrong total.
+      setOrderError(t.promoApplying);
+      return;
+    }
     setOrderError("");
     setBusy(true);
+    const promoCode = appliedPromo?.code ?? "";
     const payload = {
       idempotency_key: "",
       language: lang,
+      ...(promoCode ? { promo_code: promoCode } : {}),
       // The API re-derives the identity from the bearer token; these are the same values
       // (or the phone typed in when the account has none on file).
       customer: {
@@ -165,6 +353,7 @@ function CheckoutForm({ session }: { session: CheckoutSession }) {
           unit_price: item.unit_price,
         })),
         subtotal: expectedQuote.subtotal,
+        discount: expectedQuote.discount,
         delivery_fee: expectedQuote.delivery_fee,
         total: expectedQuote.total,
       },
@@ -172,12 +361,14 @@ function CheckoutForm({ session }: { session: CheckoutSession }) {
       items: cart.map((line) => ({ product_id: line.product.id, quantity: line.quantity })),
     };
     // Same customer + same basket => reuse the key so a retry never creates a duplicate order.
+    // A different promo code prices a different order, so it gets its own key.
     const signature = JSON.stringify({
       language: payload.language,
       customer: payload.customer,
       delivery: payload.delivery,
       notes: payload.notes,
       items: payload.items,
+      promo_code: promoCode,
     });
     let savedAttempt: { signature: string; key: string } | null = null;
     try {
@@ -223,6 +414,12 @@ function CheckoutForm({ session }: { session: CheckoutSession }) {
               : line;
           }),
         );
+        // The basket was re-priced by the API: the applied code belongs to the old quote and
+        // has to be re-applied against the fresh one (its code stays in the field).
+        promoTicketRef.current += 1;
+        setPromo(null);
+        setPromoBusy(false);
+        setPromoError("");
         setServerQuote(quote);
         setReviewRequired(true);
         setReviewAccepted(false);
@@ -419,6 +616,59 @@ function CheckoutForm({ session }: { session: CheckoutSession }) {
           >
             {t.editCart}
           </button>
+          {LIVE_ORDERING ? (
+            <div className="promo">
+              {appliedPromo ? (
+                <output className="promo-applied">
+                  <Check size={15} strokeWidth={3} />
+                  <span>
+                    {fill(t.promoApplied, {
+                      code: appliedPromo.code,
+                      amount: money(appliedPromo.discount),
+                      currency: t.currency,
+                    })}
+                  </span>
+                  <button type="button" className="link-quiet promo-remove" onClick={removePromo}>
+                    {t.promoRemove}
+                  </button>
+                </output>
+              ) : (
+                <>
+                  <label htmlFor="co-promo">{t.promoCodeLabel}</label>
+                  <div className="promo-row">
+                    <input
+                      id="co-promo"
+                      name="promo"
+                      className="promo-input"
+                      value={promoInput}
+                      onChange={(event) => setPromoInput(event.target.value)}
+                      onKeyDown={onPromoKey}
+                      placeholder={t.promoCodePlaceholder}
+                      autoComplete="off"
+                      spellCheck={false}
+                      dir="ltr"
+                      disabled={promoBusy}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-ghost promo-apply"
+                      onClick={() => void applyPromo()}
+                      disabled={promoBusy || !promoInput.trim()}
+                    >
+                      {promoBusy ? t.promoApplying : t.promoApply}
+                    </button>
+                  </div>
+                </>
+              )}
+              {promoError && (
+                <p className="promo-error" role="alert">
+                  {promoError}
+                </p>
+              )}
+            </div>
+          ) : (
+            <p className="promo-offline">{t.promoOffline}</p>
+          )}
         </fieldset>
 
         {storageWarning && (
@@ -448,6 +698,13 @@ function CheckoutForm({ session }: { session: CheckoutSession }) {
       </form>
 
       <div className="panel-foot checkout-foot">
+        {method === "delivery" && (
+          <p className="delivery-estimate">
+            <Clock size={15} strokeWidth={2.2} />
+            <span className="delivery-estimate-label">{t.deliveryEstimate}</span>
+            <b>{estimateText(settings, lang, t.deliveryEstimateDefault)}</b>
+          </p>
+        )}
         <dl className="totals">
           <div>
             <dt>{t.subtotal}</dt>
@@ -455,6 +712,14 @@ function CheckoutForm({ session }: { session: CheckoutSession }) {
               {money(shownSubtotal)} {t.currency}
             </dd>
           </div>
+          {appliedPromo && appliedPromo.discount > 0 && (
+            <div>
+              <dt>{fill(t.promoLine, { code: appliedPromo.code })}</dt>
+              <dd className="is-discount">
+                −{money(appliedPromo.discount)} {t.currency}
+              </dd>
+            </div>
+          )}
           <div>
             <dt>{t.deliveryFee}</dt>
             <dd className={shownFee === 0 ? "is-free" : ""}>
@@ -487,7 +752,7 @@ function CheckoutForm({ session }: { session: CheckoutSession }) {
           type="submit"
           form="checkout-form"
           className="btn btn-primary btn-block btn-lg"
-          disabled={busy || !cart.length || (reviewRequired && !reviewAccepted)}
+          disabled={busy || !cart.length || promoStale || (reviewRequired && !reviewAccepted)}
         >
           {busy ? t.placing : t.placeOrder}
           <ArrowRight size={18} className="flip-rtl" />

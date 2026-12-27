@@ -83,6 +83,17 @@ cd backend && node scripts/staff-user.js add you@you-domain.ma "Your Name" --rol
 # prints a generated password once — store it safely
 ```
 
+Optional promo codes (no admin screen yet — a CLI, run on the host):
+
+```bash
+node scripts/promo.js add BIENVENUE10 percent 10 --min 200 --max-uses 500
+node scripts/promo.js list
+```
+
+Set `SHOP_DELIVERY_ESTIMATE` / `SHOP_DELIVERY_ESTIMATE_AR` for the “délai de livraison” line shown
+before checkout. Back-in-stock alerts ride the same 30-second worker and only send once a message
+channel is configured above.
+
 ## 3. Product images
 
 1,740 of 2,697 products reference `/uploads/...` paths. Either mount/mirror the uploads folder at

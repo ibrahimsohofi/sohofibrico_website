@@ -22,6 +22,8 @@ const {buildCatalog, shopSettings, deliveryFeeFor, round2, isSellable, toShopPro
 const {EMAIL_PATTERN, normaliseEmail, resolveCustomer} = require("./customerAuth");
 const {notifyOrderStatus, notifyNewOrder, outcomeNote} = require("./notify");
 const {normalisePhone} = require("./phone");
+const {normalisePromoCode, promoFromRow, promoStatus, promoDiscount} = require("./promo");
+const {normaliseStockAlert, STOCK_ALERT_RATE_LIMIT} = require("./stockAlerts");
 
 const ORDER_STATUSES = ["pending", "confirmed", "shipped", "delivered", "cancelled"];
 const MAX_LINES = 100;
@@ -36,6 +38,7 @@ const ORDER_RATE_LIMIT = {windowMs: 10 * 60 * 1000, max: 8};
 const LOOKUP_RATE_LIMIT = {windowMs: 10 * 60 * 1000, max: 24};
 const ACCOUNT_ORDERS_RATE_LIMIT = {windowMs: 10 * 60 * 1000, max: 60};
 const CANCEL_RATE_LIMIT = {windowMs: 10 * 60 * 1000, max: 10};
+const PROMO_RATE_LIMIT = {windowMs: 10 * 60 * 1000, max: 24};
 const EXPIRY_BATCH_SIZE = 100;
 const EXPIRY_INTERVAL_MS = 30 * 1000;
 
@@ -295,7 +298,9 @@ const normaliseExpectedQuote = (input) => {
     const subtotal = Number(input.subtotal);
     const deliveryFee = Number(input.delivery_fee);
     const total = Number(input.total);
-    if (![subtotal, deliveryFee, total].every((value) => Number.isFinite(value) && value >= 0 && value <= 100000000)) {
+    // Optional promo discount the shopper was shown (0 when no code is applied).
+    const discount = input.discount === undefined || input.discount === null ? 0 : Number(input.discount);
+    if (![subtotal, deliveryFee, total, discount].every((value) => Number.isFinite(value) && value >= 0 && value <= 100000000)) {
         return {error: "Devis invalide"};
     }
     return {
@@ -303,15 +308,17 @@ const normaliseExpectedQuote = (input) => {
             deliveryMethod: input.delivery_method,
             quantities,
             subtotal: round2(subtotal),
+            discount: round2(discount),
             deliveryFee: round2(deliveryFee),
             total: round2(total)
         }
     };
 };
 
-const expectedQuoteMatches = (expected, method, lines, subtotal, deliveryFee, total) => {
+const expectedQuoteMatches = (expected, method, lines, subtotal, deliveryFee, total, discount = 0) => {
     if (!expected) return true;
     if (expected.deliveryMethod !== method || expected.subtotal !== subtotal ||
+        (expected.discount || 0) !== round2(discount) ||
         expected.deliveryFee !== deliveryFee || expected.total !== total || expected.quantities.size !== lines.length) return false;
     return lines.every((line) => {
         const quoted = expected.quantities.get(line.product_id);
@@ -360,6 +367,10 @@ const normaliseOrder = (body = {}, settings, account = null) => {
         }
     }
     const idempotencyKey = clean(body.idempotency_key, 100) || null;
+    // Optional promo code: present-but-malformed is an error, absent/empty means no code.
+    const rawPromo = body.promo_code === undefined || body.promo_code === null ? "" : String(body.promo_code).trim();
+    const promoCode = rawPromo ? normalisePromoCode(rawPromo) : null;
+    if (rawPromo && !promoCode) return {error: "Code promo invalide", field: "promo_code"};
     const customerId = account ? Number(account.id) : null;
     const requestHash = createHash("sha256").update(JSON.stringify({
         customerId,
@@ -371,6 +382,7 @@ const normaliseOrder = (body = {}, settings, account = null) => {
         address: method === "delivery" ? address : null,
         notes: cleanMultiline(body.notes, 1000) || null,
         language: body.language === "ar" ? "ar" : "fr",
+        promoCode,
         items: [...quantities.entries()].sort((a, b) => a[0] - b[0])
     })).digest("hex");
     return {
@@ -378,6 +390,7 @@ const normaliseOrder = (body = {}, settings, account = null) => {
             idempotencyKey,
             expectedQuote: expectedQuote.value,
             requestHash,
+            promoCode,
             customerId,
             name,
             phone,
@@ -413,6 +426,8 @@ const publicOrder = (order, items) => ({
     delivery: {method: order.delivery_method},
     payment_method: order.payment_method,
     subtotal: Number(order.subtotal),
+    discount: Number(order.discount) || 0,
+    promo_code: order.promo_code || null,
     delivery_fee: Number(order.delivery_fee),
     total: Number(order.total),
     items: items.map((item) => ({
@@ -459,6 +474,8 @@ const registerShopRoutes = (app, getPool, options = {}) => {
     const allowLookup = createRateLimiter(LOOKUP_RATE_LIMIT);
     const allowAccountOrders = createRateLimiter(ACCOUNT_ORDERS_RATE_LIMIT);
     const allowCancel = createRateLimiter(CANCEL_RATE_LIMIT);
+    const allowPromo = createRateLimiter(PROMO_RATE_LIMIT);
+    const allowStockAlert = createRateLimiter(STOCK_ALERT_RATE_LIMIT);
 
     /** The account behind a request, or a 401 response already sent. Throws only on database faults. */
     const callerOf = async (req, res, pool) => {
@@ -471,6 +488,114 @@ const registerShopRoutes = (app, getPool, options = {}) => {
         res.status(401).json({success: false, code: "AUTH_REQUIRED", error: "Connexion requise"});
         return null;
     };
+
+    // Check a promo code against the live catalogue prices before checkout shows a discount.
+    // Body: { code, items: [{product_id, quantity}], delivery_method? }
+    app.post("/api/shop/promo/validate", async (req, res) => {
+        if (!allowPromo(req.ip || "unknown")) {
+            return res.status(429).json({success: false, error: "Trop de tentatives, réessayez plus tard"});
+        }
+        const body = req.body || {};
+        const code = normalisePromoCode(body.code);
+        if (!code) return res.status(400).json({success: false, error: "Code promo invalide", field: "code"});
+        if (!Array.isArray(body.items) || body.items.length === 0 || body.items.length > MAX_LINES) {
+            return res.status(400).json({success: false, error: "Panier vide", field: "items"});
+        }
+        const quantities = new Map();
+        for (const item of body.items) {
+            const productId = Number(item?.product_id);
+            const quantity = Number(item?.quantity);
+            if (!Number.isSafeInteger(productId) || productId <= 0 || !Number.isSafeInteger(quantity) || quantity <= 0) {
+                return res.status(400).json({success: false, error: "Article invalide", field: "items"});
+            }
+            quantities.set(productId, (quantities.get(productId) || 0) + quantity);
+        }
+        const settings = shopSettings(env());
+        const method = body.delivery_method === "pickup" && settings.pickup_enabled ? "pickup" : "delivery";
+        const productIds = [...quantities.keys()].sort((a, b) => a - b);
+        const pool = getPool();
+        try {
+            const marks = productIds.map(() => "?").join(",");
+            const [rows] = await pool.execute(`SELECT * FROM products WHERE id IN (${marks})`, productIds);
+            const byId = new Map(rows.map((row) => [Number(row.id), row]));
+            let subtotal = 0;
+            for (const [productId, quantity] of quantities) {
+                const row = byId.get(productId);
+                if (!row || !isSellable(row)) {
+                    return res.status(409).json({success: false, code: "ITEM_UNAVAILABLE", error: "Un article du panier n'est plus disponible"});
+                }
+                subtotal = round2(subtotal + toShopProduct(row).price * quantity);
+            }
+            const [promoRows] = await pool.execute("SELECT * FROM shop_promos WHERE code = ? LIMIT 1", [code]);
+            const promo = promoRows.length > 0 ? promoFromRow(promoRows[0]) : null;
+            const status = promoStatus(promo, subtotal);
+            if (!status.ok) {
+                return res.status(status.code === "PROMO_INVALID" ? 404 : 409).json({
+                    success: false,
+                    code: status.code,
+                    error: status.error,
+                    ...(status.min_subtotal ? {min_subtotal: status.min_subtotal} : {})
+                });
+            }
+            const discount = promoDiscount(promo, subtotal);
+            const deliveryFee = deliveryFeeFor(subtotal, method, settings);
+            res.json({
+                success: true,
+                promo: {
+                    code: promo.code,
+                    kind: promo.kind,
+                    value: promo.value,
+                    discount,
+                    subtotal,
+                    delivery_fee: deliveryFee,
+                    total: round2(subtotal - discount + deliveryFee)
+                }
+            });
+        } catch (error) {
+            console.error("Shop promo validate error:", error);
+            res.status(500).json({success: false, error: "Code promo indisponible"});
+        }
+    });
+
+    // "Prévenez-moi quand il revient": shoppers leave an e-mail and/or phone for an out-of-stock product.
+    // Body: { product_id, email?, phone?, language? }
+    app.post("/api/shop/stock-alerts", async (req, res) => {
+        if (!allowStockAlert(req.ip || "unknown")) {
+            return res.status(429).json({success: false, error: "Trop de demandes, réessayez plus tard"});
+        }
+        const parsed = normaliseStockAlert(req.body);
+        if (parsed.error) return res.status(400).json({success: false, error: parsed.error, field: parsed.field});
+        const {productId, email, phone, language} = parsed.value;
+        const pool = getPool();
+        try {
+            const [rows] = await pool.execute("SELECT * FROM products WHERE id = ? LIMIT 1", [productId]);
+            if (rows.length === 0 || !isSellable(rows[0])) {
+                return res.status(404).json({success: false, error: "Produit introuvable"});
+            }
+            const reserved = await activeReservationQuantities(pool, [productId]);
+            const inStock = availableStock(rows[0].remaining_stock, reserved.get(productId) || 0) > 0;
+            // One pending alert per (product, contact): a second request updates the language only.
+            const [existing] = await pool.execute(
+                "SELECT id FROM shop_stock_alerts WHERE product_id = ? AND status = 'pending' AND (email <=> ?) AND (phone <=> ?) LIMIT 1",
+                [productId, email, phone]
+            );
+            if (existing.length > 0) {
+                await pool.execute("UPDATE shop_stock_alerts SET language = ? WHERE id = ?", [language, existing[0].id]);
+                return res.json({success: true, alert: {product_id: productId, in_stock: inStock, email, phone}});
+            }
+            const [result] = await pool.execute(
+                "INSERT INTO shop_stock_alerts (product_id, email, phone, language) VALUES (?, ?, ?, ?)",
+                [productId, email, phone, language]
+            );
+            res.status(201).json({
+                success: true,
+                alert: {id: Number(result.insertId), product_id: productId, in_stock: inStock, email, phone}
+            });
+        } catch (error) {
+            console.error("Shop stock alert error:", error);
+            res.status(500).json({success: false, error: "Alerte indisponible"});
+        }
+    });
 
     app.get("/api/shop/catalog", async (req, res) => {
         try {
@@ -601,8 +726,31 @@ const registerShopRoutes = (app, getPool, options = {}) => {
             }
             const subtotal = round2(lines.reduce((sum, line) => sum + line.line_total, 0));
             const deliveryFee = deliveryFeeFor(subtotal, order.method, settings);
-            const total = round2(subtotal + deliveryFee);
-            if (!expectedQuoteMatches(order.expectedQuote, order.method, lines, subtotal, deliveryFee, total)) {
+            // Promo code: locked FOR UPDATE so two checkouts cannot both take the last redemption.
+            let promoRow = null;
+            let discount = 0;
+            if (order.promoCode) {
+                const [promoRows] = await connection.execute(
+                    "SELECT * FROM shop_promos WHERE code = ? LIMIT 1 FOR UPDATE",
+                    [order.promoCode]
+                );
+                const promo = promoRows.length > 0 ? promoFromRow(promoRows[0]) : null;
+                const status = promoStatus(promo, subtotal);
+                if (!status.ok) {
+                    await connection.rollback();
+                    const httpStatus = status.code === "PROMO_INVALID" ? 404 : 409;
+                    return res.status(httpStatus).json({
+                        success: false,
+                        code: status.code,
+                        error: status.error,
+                        ...(status.min_subtotal ? {min_subtotal: status.min_subtotal} : {})
+                    });
+                }
+                promoRow = promoRows[0];
+                discount = promoDiscount(promo, subtotal);
+            }
+            const total = round2(subtotal - discount + deliveryFee);
+            if (!expectedQuoteMatches(order.expectedQuote, order.method, lines, subtotal, deliveryFee, total, discount)) {
                 await connection.rollback();
                 return res.status(409).json({
                     success: false,
@@ -618,6 +766,7 @@ const registerShopRoutes = (app, getPool, options = {}) => {
                             line_total: line.line_total
                         })),
                         subtotal,
+                        discount,
                         delivery_fee: deliveryFee,
                         total
                     }
@@ -632,12 +781,12 @@ const registerShopRoutes = (app, getPool, options = {}) => {
                     const [result] = await connection.execute(
                         `INSERT INTO shop_orders
                          (order_number, idempotency_key, request_hash, customer_name, customer_phone, customer_email,
-                          customer_id, delivery_method, city, address, notes, language, subtotal, delivery_fee, total,
-                          reservation_expires_at)
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                          customer_id, delivery_method, city, address, notes, language, subtotal, discount, promo_code,
+                          delivery_fee, total, reservation_expires_at)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                         [number, order.idempotencyKey, order.requestHash, order.name, order.phone, order.email,
                             order.customerId, order.method, order.city, order.address, order.notes, order.language, subtotal,
-                            deliveryFee, total, expiresAt]
+                            discount, order.promoCode || null, deliveryFee, total, expiresAt]
                     );
                     insertId = result.insertId;
                 } catch (error) {
@@ -675,6 +824,17 @@ const registerShopRoutes = (app, getPool, options = {}) => {
                 type: "created",
                 note: order.customerId ? "Commande passée depuis un compte client" : "Commande passée en invité"
             });
+            if (promoRow && discount > 0) {
+                // Count the redemption inside the same transaction: the promo row is still locked.
+                await connection.execute(
+                    "UPDATE shop_promos SET used_count = used_count + 1 WHERE id = ?",
+                    [Number(promoRow.id)]
+                );
+                await connection.execute(
+                    "INSERT INTO shop_promo_redemptions (promo_id, order_id, discount) VALUES (?, ?, ?)",
+                    [Number(promoRow.id), insertId, discount]
+                );
+            }
             await connection.commit();
             catalogCache = null;
             const saved = await loadOrder(pool, "id = ?", [insertId]);
@@ -697,6 +857,8 @@ const registerShopRoutes = (app, getPool, options = {}) => {
                 address: order.address,
                 notes: order.notes,
                 subtotal,
+                discount,
+                promo_code: order.promoCode || null,
                 delivery_fee: deliveryFee,
                 total,
                 items: saved.items

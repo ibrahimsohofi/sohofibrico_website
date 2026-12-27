@@ -1,4 +1,4 @@
-import { type Category, type Product, normalize, tokenize } from "./shop";
+import { type Category, type Product, normalize, reference, tokenize } from "./shop";
 
 /**
  * Pre-normalised search fields per product. Built once per catalogue so each
@@ -12,6 +12,10 @@ export type SearchEntry = {
   brand: string;
   category: string;
   description: string;
+  /** Normalised SKU, falling back to the printed reference (`SB-0001`) shown on every card. */
+  sku: string;
+  /** Normalised barcode / EAN when the catalogue carries one. */
+  barcode: string;
 };
 
 export function buildSearchIndex(products: Product[], categories: Category[]): SearchEntry[] {
@@ -25,9 +29,14 @@ export function buildSearchIndex(products: Product[], categories: Category[]): S
       brand: normalize(product.brand || ""),
       category: cats.get(product.category_id ?? -1) || "",
       description: normalize(`${product.description || ""} ${product.description_ar || ""}`),
+      sku: normalize(product.sku || reference(product.id)),
+      barcode: normalize(product.barcode || ""),
     };
   });
 }
+
+/** Shortest code fragment worth a partial match: "sb" or "00" would hit everything. */
+const CODE_MIN = 4;
 
 /** Light French plural folding: "robinets" also matches "robinet". */
 const variants = (token: string) =>
@@ -46,17 +55,46 @@ function tokenScore(entry: SearchEntry, token: string) {
   return best;
 }
 
+/**
+ * SKU / barcode hits. Codes are typed as one blob ("SB-0001", "6130000000012"),
+ * so they are matched as a phrase first, then token by token. An exact code
+ * beats every text field; a partial one only counts from CODE_MIN characters.
+ */
+function codeScore(entry: SearchEntry, tokens: string[], phrase: string) {
+  if (!phrase) return 0;
+  let best = 0;
+  if (entry.sku === phrase) best = Math.max(best, 60);
+  else if (entry.barcode === phrase) best = Math.max(best, 56);
+  else if (phrase.length >= CODE_MIN) {
+    if (entry.sku.includes(phrase)) best = Math.max(best, 40);
+    if (entry.barcode.includes(phrase)) best = Math.max(best, 38);
+  }
+  for (const token of tokens) {
+    for (const v of variants(token)) {
+      if (entry.sku === v) best = Math.max(best, 46);
+      else if (entry.barcode === v) best = Math.max(best, 42);
+      else if (v.length >= CODE_MIN) {
+        if (entry.sku.includes(v)) best = Math.max(best, 24);
+        if (entry.barcode.includes(v)) best = Math.max(best, 22);
+      }
+    }
+  }
+  return best;
+}
+
 /** 0 = no match (every token must match somewhere); higher = more relevant. */
 export function scoreEntry(entry: SearchEntry, tokens: string[], phrase: string) {
+  const code = codeScore(entry, tokens, phrase);
   let total = 0;
   for (const token of tokens) {
     const score = tokenScore(entry, token);
-    if (!score) return 0;
+    // A code hit stands on its own: the other words may be noise ("ref SB-0001").
+    if (!score) return code;
     total += score;
   }
   if (phrase && entry.name.startsWith(phrase)) total += 25;
   else if (phrase && tokens.length > 1 && entry.name.includes(phrase)) total += 12;
-  return total;
+  return total + code;
 }
 
 /** Ranked matches for a free-text query (in-stock and best-selling first on ties). */

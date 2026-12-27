@@ -5,6 +5,8 @@ import "./styles/commerce.css";
 import "./styles/pages.css";
 import "./styles/info.css";
 import "./styles/auth.css";
+import "./styles/wishlist.css";
+import "./styles/promo.css";
 import "./styles/rtl.css";
 import App from "./App.tsx";
 import { ErrorBoundary } from "./components/ErrorBoundary";

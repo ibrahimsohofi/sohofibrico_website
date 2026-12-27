@@ -1,0 +1,159 @@
+/* Promo code field + discount lines + delivery estimate: cart, checkout and receipt. */
+
+/* ---------- Delivery estimate (cart drawer + checkout summary) ---------- */
+.delivery-estimate {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--ink-3);
+  font: 600 11.5px/1.3 var(--f-mono);
+}
+
+.delivery-estimate svg {
+  flex: none;
+  color: var(--orange-ink);
+}
+
+.delivery-estimate-label {
+  flex: none;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.delivery-estimate b {
+  min-inline-size: 0;
+  margin-inline-start: auto;
+  color: var(--ink);
+  font-weight: 700;
+  text-align: end;
+}
+
+/* ---------- Promo code (checkout summary) ---------- */
+.promo {
+  display: grid;
+  gap: 8px;
+  padding-block-start: 2px;
+}
+
+.promo > label {
+  color: var(--ink-2);
+  font: 600 11px/1.2 var(--f-mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.promo-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.promo-input {
+  flex: 1 1 150px;
+  min-inline-size: 0;
+  min-block-size: 46px;
+  padding: 10px 14px;
+  border: 2px solid var(--ink);
+  border-radius: var(--r);
+  background: var(--card);
+  color: var(--ink);
+  font: 600 14px/1.2 var(--f-mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  transition:
+    box-shadow 0.15s var(--ease-out),
+    border-color 0.15s;
+}
+
+.promo-input::placeholder {
+  color: var(--ink-3);
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: none;
+  opacity: 0.75;
+}
+
+.promo-input:focus {
+  outline: none;
+  box-shadow: 4px 4px 0 var(--orange);
+}
+
+.promo-input:disabled {
+  opacity: 0.6;
+}
+
+.promo-apply {
+  flex: none;
+  min-block-size: 46px;
+  padding-inline: 18px;
+}
+
+.promo-applied {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1.5px solid var(--ok);
+  border-inline-start-width: 5px;
+  border-radius: var(--r);
+  background: var(--ok-soft);
+  color: var(--ink);
+  font: 600 13px/1.4 var(--f-body);
+}
+
+.promo-applied svg {
+  flex: none;
+  color: var(--ok);
+}
+
+.promo-applied span {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+
+.promo-remove {
+  flex: none;
+  margin-inline-start: auto;
+  padding: 2px 0;
+}
+
+.promo-error {
+  margin: 0;
+  color: var(--bad);
+  font: 600 12.5px/1.4 var(--f-body);
+}
+
+.promo-error::before {
+  content: "— ";
+}
+
+.promo-offline {
+  margin: 0;
+  color: var(--ink-3);
+  font: 600 11px/1.4 var(--f-mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+/* ---------- Discount lines (checkout totals + receipt) ---------- */
+.totals dd.is-discount,
+.receipt-totals dd.is-discount {
+  color: var(--ok);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.receipt-totals .discount dt {
+  color: var(--ok);
+}
+
+/* Paper receipts keep their ink: the discounted row prints like the other total lines. */
+@media print {
+  .receipt-totals dd.is-discount,
+  .receipt-totals .discount dt {
+    color: #0b2340;
+  }
+}

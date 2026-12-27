@@ -17,6 +17,8 @@ export type Product = {
   unit: string;
   image?: string;
   brand?: string;
+  sku?: string;
+  barcode?: string;
   sold?: number;
   featured?: boolean;
 };
@@ -37,6 +39,10 @@ export type CatalogSettings = {
   max_quantity_per_line: number;
   /** False when the API has no product photo folder: the SPA skips image requests entirely. */
   images_available?: boolean;
+  /** Delivery estimate shown before checkout (fr); empty when the shop has not set one. */
+  delivery_estimate?: string;
+  /** Arabic delivery estimate; falls back to the French text. */
+  delivery_estimate_ar?: string;
 };
 export type Catalog = {
   settings: CatalogSettings;
@@ -50,6 +56,8 @@ export type Order = {
   created_at: string;
   delivery?: { method: string };
   subtotal: number;
+  discount?: number;
+  promo_code?: string | null;
   delivery_fee: number;
   total: number;
   items: {
@@ -225,6 +233,7 @@ export const STORAGE_KEYS = {
   orders: "sohofi-shop-orders",
   attempt: "sohofi-checkout-attempt",
   viewed: "sohofi-recently-viewed",
+  wishlist: "sohofi-wishlist",
   auth: "sohofi-auth-token",
   customer: "sohofi-auth-customer",
 } as const;

@@ -348,6 +348,69 @@ const notifyNewOrder = async (order, env = process.env) => {
     return outcomes;
 };
 
+/* ---------------- back in stock ---------------- */
+
+const productUrl = (product, env = process.env) => {
+    const origin = String(env.SHOP_STOREFRONT_URL || "http://localhost:5176").replace(/\/+$/, "");
+    return `${origin}/produit/${product.id}`;
+};
+
+/** "De nouveau disponible" copy in the language the alert was left in. */
+const stockAlertCopy = (product, language = "fr", env = process.env) => {
+    const lang = language === "ar" ? "ar" : "fr";
+    const name = product.name_ar && lang === "ar" ? product.name_ar : product.name;
+    const url = productUrl(product, env);
+    const price = money(product.price);
+    if (lang === "ar") {
+        const lines = [
+            "مرحباً،",
+            `المنتج « ${name} » (${price}) متوفر من جديد في سهوفي بريكو.`,
+            "الكميات محدودة: يمكنك الطلب الآن عبر رابط المنتج أدناه."
+        ];
+        return {
+            subject: `سهوفي بريكو — عودة المنتج ${name} إلى المخزون`,
+            text: [...lines, "", `${url}`, "سهوفي بريكو — مواد البناء والأدوات"].join("\n"),
+            html: htmlShell(lines, url),
+            lang
+        };
+    }
+    const lines = [
+        "Bonjour,",
+        `Le produit « ${name} » (${price}) est de nouveau disponible chez SOHOFI BRICO.`,
+        "Les quantités sont limitées : vous pouvez commander dès maintenant depuis la fiche produit ci-dessous."
+    ];
+    return {
+        subject: `SOHOFI BRICO — ${name} est de retour en stock`,
+        text: [...lines, "", `Voir le produit : ${url}`, "SOHOFI BRICO — Matériaux, outillage et fournitures"].join("\n"),
+        html: htmlShell(lines, url),
+        lang
+    };
+};
+
+/**
+ * Tell one shopper their watched product is back. Same channels as everything else; never throws.
+ * @returns {Promise<Array<{channel:"email"|"whatsapp", ok:boolean, to:string, reason?:string}>>}
+ */
+const notifyStockAlert = async (alert, product, env = process.env) => {
+    const copy = stockAlertCopy(product, alert.language, env);
+    const outcomes = [];
+    if (alert.email && emailConfigured(env)) {
+        const result = await sendEmail({to: alert.email, subject: copy.subject, text: copy.text, html: copy.html}, env);
+        outcomes.push({channel: "email", ok: result.ok, to: alert.email, reason: result.reason});
+    }
+    if (alert.phone && whatsappConfigured(env)) {
+        const result = await sendWhatsapp(
+            {to: alert.phone, text: copy.text, kind: "stock_alert", data: {product_id: product.id, language: copy.lang}},
+            env
+        );
+        outcomes.push({channel: "whatsapp", ok: result.ok, to: alert.phone, reason: result.reason});
+    }
+    if (outcomes.length === 0) {
+        console.log(`[alerte stock non envoyée — aucun canal configuré] ${copy.subject}\n${copy.text}`);
+    }
+    return outcomes;
+};
+
 module.exports = {
     RESEND_DEFAULT_BASE,
     emailFrom,
@@ -363,6 +426,8 @@ module.exports = {
     staffAlertPhones,
     newOrderAlertCopy,
     notifyNewOrder,
+    stockAlertCopy,
+    notifyStockAlert,
     outcomeNote,
     escapeHtml,
     htmlShell

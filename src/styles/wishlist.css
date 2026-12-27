@@ -1,0 +1,305 @@
+/* ==========================================================================
+   Wishlist (favourites) + brand facet + back-in-stock alert.
+   Header heart button, card heart, product-page heart pill, catalogue brand
+   filter (with its empty note), wishlist empty state and the stock-alert panel.
+   Every value comes from the design tokens in index.css.
+   ========================================================================== */
+
+/* ---------- Header: favourites button ----------
+   Reuses .cart-btn for the build; the cart stays the only filled dark CTA. */
+.fav-btn {
+  padding: 0 8px 0 12px;
+  border-color: var(--ink);
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: 3px 3px 0 var(--shadow-c);
+}
+
+[dir="rtl"] .fav-btn {
+  padding: 0 12px 0 8px;
+}
+
+.fav-btn:hover {
+  background: var(--card);
+  box-shadow: 5px 5px 0 var(--orange);
+}
+
+.fav-btn.is-active {
+  border-color: var(--btn-edge);
+  box-shadow: 3px 3px 0 var(--orange);
+}
+
+.fav-btn.is-active svg {
+  fill: var(--orange);
+}
+
+.fav-btn .cart-btn-count {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.fav-btn.has-items .cart-btn-count {
+  background: var(--orange);
+  color: #0b2340;
+}
+
+/* Squeeze the masthead before it does: the heart + badge stay, the label goes. */
+@media (max-width: 1200px) {
+  .fav-btn .cart-btn-label {
+    display: none;
+  }
+
+  .fav-btn,
+  [dir="rtl"] .fav-btn {
+    padding: 0 8px;
+  }
+}
+
+@media (max-width: 760px) {
+  .fav-btn,
+  [dir="rtl"] .fav-btn {
+    padding: 0 6px;
+  }
+}
+
+/* ---------- Card: heart button ----------
+   Sits over the pegboard well, opposite the in-cart badge. */
+.pcard-fav {
+  position: absolute;
+  inset-block-start: 10px;
+  inset-inline-end: 10px;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  inline-size: 34px;
+  block-size: 34px;
+  padding: 0;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 2px;
+  background: var(--card);
+  color: var(--ink-2);
+  cursor: pointer;
+  transition:
+    border-color 0.16s,
+    background-color 0.16s,
+    color 0.16s,
+    transform 0.16s var(--ease-out);
+}
+
+.pcard-fav:hover {
+  border-color: var(--ink);
+  background: var(--card);
+  color: var(--ink);
+  transform: translate(-1px, -1px);
+}
+
+.pcard-fav.is-on {
+  border-color: var(--btn-edge);
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.pcard-fav.is-on svg {
+  fill: var(--orange);
+  animation: fav-pop 0.32s var(--ease-out);
+}
+
+@keyframes fav-pop {
+  40% {
+    transform: scale(1.22);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pcard-fav.is-on svg {
+    animation: none;
+  }
+}
+
+/* ---------- Product page: labelled heart pill ---------- */
+.product-fav {
+  gap: 8px;
+}
+
+/* .btn-ghost paints its own hover background, so the saved state sticks to orange-soft. */
+.product-fav.is-on,
+.product-fav.is-on:hover:not(:disabled) {
+  --btn-bg: var(--orange-soft);
+  --btn-bd: var(--ink);
+}
+
+.product-fav.is-on svg {
+  fill: var(--orange);
+}
+
+/* ---------- Catalogue: brand facet ---------- */
+.filter-brands {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.filter-brand {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  inline-size: 100%;
+  padding: 7px 9px;
+  border: 1.5px solid transparent;
+  border-radius: var(--r);
+  background: none;
+  color: var(--ink);
+  text-align: start;
+  cursor: pointer;
+  transition:
+    background-color 0.15s,
+    border-color 0.15s;
+}
+
+.filter-brand:hover {
+  border-color: var(--line-strong);
+  background: var(--paper);
+}
+
+.filter-brand-name {
+  overflow: hidden;
+  font: 600 14px/1.25 var(--f-body);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.filter-brand small {
+  color: var(--ink-3);
+  font: 500 12px/1 var(--f-mono);
+}
+
+.filter-brand.is-on {
+  border-color: var(--ink);
+  background: var(--paper);
+  box-shadow: 3px 3px 0 var(--orange);
+}
+
+.filter-brand.is-on small {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.filter-brand.is-empty:not(.is-on) {
+  opacity: 0.48;
+}
+
+/* No brand in the catalogue: a compact dashed well instead of an empty list. */
+.brand-none {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1.5px dashed var(--line-strong);
+  border-radius: var(--r);
+  background: var(--paper-2);
+  color: var(--ink-3);
+  font: 500 12.5px/1.4 var(--f-body);
+}
+
+/* ---------- Catalogue: wishlist empty state ---------- */
+.wishlist-empty .empty-label-band {
+  --aisle: var(--orange);
+  --aisle-on: #0b2340;
+}
+
+.empty-shelf > .wishlist-empty-hint {
+  max-inline-size: 46ch;
+  margin: -6px 0 6px;
+  color: var(--ink-3);
+  font: 500 12px/1.5 var(--f-mono);
+}
+
+/* ---------- Product page: back-in-stock alert ---------- */
+.stock-alert {
+  display: grid;
+  gap: 10px;
+  inline-size: 100%;
+  padding: 16px 16px 18px;
+  border: 2px dashed var(--line-strong);
+  border-radius: var(--r);
+  background: var(--paper-2);
+}
+
+.stock-alert h2 {
+  margin: 0;
+  font: 700 16px/1.2 var(--f-body);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.stock-alert-text {
+  max-inline-size: 54ch;
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+
+.stock-alert-form {
+  display: grid;
+  gap: 12px;
+  margin-block-start: 2px;
+}
+
+.stock-alert-form .field {
+  gap: 6px;
+}
+
+.stock-alert-form .field-row {
+  gap: 10px;
+}
+
+.stock-alert-form .field label {
+  color: var(--ink-3);
+  font-size: 10.5px;
+  letter-spacing: 0.1em;
+}
+
+.stock-alert-form .field input {
+  min-height: 46px;
+  padding: 10px 12px;
+  font-size: 15px;
+}
+
+.stock-alert-actions {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+}
+
+.stock-alert-actions .btn {
+  min-height: 46px;
+  padding: 0 18px;
+  font-size: 13px;
+}
+
+.stock-alert-status {
+  margin: 0;
+  padding: 10px 12px;
+  border: 2px solid var(--line-strong);
+  border-radius: var(--r);
+  color: var(--ink);
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+
+.stock-alert-actions .stock-alert-status {
+  justify-self: stretch;
+  inline-size: 100%;
+}
+
+.stock-alert-status.is-ok {
+  border-color: var(--ok);
+  background: var(--ok-soft);
+}
+
+.stock-alert-status.is-warn {
+  border-color: var(--warn);
+  background: var(--warn-soft);
+}

@@ -1,4 +1,4 @@
-import { ArrowUpRight, Languages, LogOut, Menu, Package, ShoppingBag, Store, User, UserRound, X } from "lucide-react";
+import { ArrowUpRight, Heart, Languages, LogOut, Menu, Package, ShoppingBag, Store, User, UserRound, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { aisleStyle, aisleVars } from "../lib/catalogUi";
 import { useShop } from "../lib/context";
@@ -27,8 +27,22 @@ function LangToggle({ className = "" }: { className?: string }) {
 }
 
 export function Header() {
-  const { t, fill, nav, view, count, setCartOpen, categories, categoryName, goCatalog, filters, settings, customer, logout } =
-    useShop();
+  const {
+    t,
+    fill,
+    nav,
+    view,
+    count,
+    setCartOpen,
+    categories,
+    categoryName,
+    goCatalog,
+    filters,
+    settings,
+    customer,
+    logout,
+    favouriteCount,
+  } = useShop();
   const [menuOpen, setMenuOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
 
@@ -127,6 +141,20 @@ export function Header() {
               <span className="account-btn-label">{customer ? firstName : t.signIn}</span>
             </button>
             <LangToggle />
+            <button
+              type="button"
+              className={`cart-btn fav-btn${favouriteCount ? " has-items" : ""}${view === "catalog" && filters.favourites ? " is-active" : ""}`}
+              onClick={() => goCatalog({ favourites: true })}
+              aria-label={favouriteCount ? `${t.wishlist} — ${integer(favouriteCount)}` : t.wishlist}
+            >
+              <Heart size={18} strokeWidth={2.2} />
+              <span className="cart-btn-label">{t.wishlistShort}</span>
+              {favouriteCount > 0 && (
+                <b key={favouriteCount} className="cart-btn-count">
+                  {favouriteCount > 99 ? "99+" : favouriteCount}
+                </b>
+              )}
+            </button>
             <button
               type="button"
               className={`cart-btn${count ? " has-items" : ""}`}

@@ -1,4 +1,4 @@
-import { ArrowRight, Banknote, MessageCircle, ShoppingBag, Trash2, Truck, X } from "lucide-react";
+import { ArrowRight, Banknote, Clock, MessageCircle, ShoppingBag, Trash2, Truck, X } from "lucide-react";
 import { aisleVars } from "../lib/catalogUi";
 import { useShop } from "../lib/context";
 import {
@@ -14,10 +14,22 @@ import { Dialog } from "./Dialog";
 import { Kicker, Price, QtyStepper } from "./Primitives";
 import { ProductVisual } from "./ProductVisual";
 
+/** Delivery estimate text: the shop's own copy for the active language, else the default line. */
+const estimateText = (
+  settings: { delivery_estimate?: string; delivery_estimate_ar?: string } | undefined,
+  lang: string,
+  fallback: string,
+) => {
+  const fr = settings?.delivery_estimate?.trim() || "";
+  const ar = settings?.delivery_estimate_ar?.trim() || "";
+  return (lang === "ar" ? ar || fr : fr) || fallback;
+};
+
 export function CartDrawer() {
   const {
     t,
     fill,
+    lang,
     cart,
     setCart,
     cartOpen,
@@ -154,6 +166,11 @@ export function CartDrawer() {
           </ul>
 
           <div className="panel-foot cart-foot">
+            <p className="delivery-estimate">
+              <Clock size={15} strokeWidth={2.2} />
+              <span className="delivery-estimate-label">{t.deliveryEstimate}</span>
+              <b>{estimateText(settings, lang, t.deliveryEstimateDefault)}</b>
+            </p>
             <dl className="totals">
               <div>
                 <dt>{t.subtotal}</dt>

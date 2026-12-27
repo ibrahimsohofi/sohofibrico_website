@@ -64,6 +64,7 @@ function Receipt({ order, phone }: { order: Order; phone?: string }) {
   const status = statusLabel(live, t);
   const pickup = live.delivery?.method === "pickup";
   const count = itemCount(live);
+  const discount = Number(live.discount) || 0;
 
   async function confirmCancel() {
     setBusy(true);
@@ -126,6 +127,14 @@ function Receipt({ order, phone }: { order: Order; phone?: string }) {
                 {money(live.subtotal)} {t.currency}
               </dd>
             </div>
+            {discount > 0 && (
+              <div className="discount">
+                <dt>{live.promo_code ? fill(t.promoLine, { code: live.promo_code }) : t.discount}</dt>
+                <dd className="is-discount">
+                  −{money(discount)} {t.currency}
+                </dd>
+              </div>
+            )}
             <div>
               <dt>{t.deliveryFee}</dt>
               <dd className={live.delivery_fee === 0 ? "is-free" : ""}>

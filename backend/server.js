@@ -9,6 +9,7 @@ const {registerShopRoutes, expireShopReservations, autoCancelPending, EXPIRY_INT
 const {registerAuthRoutes, SECRET_MIN} = require("./shop/authRoutes");
 const {registerStaffRoutes, STAFF_SECRET_MIN} = require("./shop/staffRoutes");
 const {migrate} = require("./shop/migrations");
+const {notifyStockAlerts} = require("./shop/stockAlerts");
 const {emailConfigured, whatsappConfigured, staffAlertEmails, staffAlertPhones} = require("./shop/notify");
 
 // backend/.env is the API's own config (same file scripts/local-mysql.sh reads). The root .env
@@ -172,8 +173,16 @@ async function start() {
   await expireShopReservations(pool);
   const expiryTimer = setInterval(() => {
     expireShopReservations(pool).catch((error) => console.error("Shop reservation expiry failed:", error.message));
+    // Back-in-stock alerts ride the same 30-second tick: a product that returns to the shelf
+    // (e.g. staff cancelling or an edit in Products Manager) notifies its waiting shoppers.
+    notifyStockAlerts(pool, process.env).catch((error) =>
+      console.error("Stock alert worker failed:", error.message)
+    );
   }, EXPIRY_INTERVAL_MS);
   expiryTimer.unref();
+  notifyStockAlerts(pool, process.env).catch((error) =>
+    console.error("Stock alert worker failed:", error.message)
+  );
   const server = app.listen(port, "0.0.0.0", () => {
     console.log(`SOHOFI storefront API listening on ${port}`);
   });

@@ -89,11 +89,18 @@ test("a failing migration is not recorded, so the next start retries it", async 
     assert.equal(db.applied.has("0001-flaky"), true);
 });
 
-test("the shipped baseline adopts the existing shop, auth and staff tables", () => {
+test("the shipped migrations adopt the existing tables, then add promo, stock-alert and order columns", () => {
     assert.deepEqual(MIGRATIONS.map((migration) => migration.id), [
         "0001-shop-tables",
         "0002-auth-tables",
-        "0003-staff-tables"
+        "0003-staff-tables",
+        "0004-promo-tables",
+        "0005-stock-alert-tables",
+        "0006-order-promo-columns"
     ]);
     assert.ok(MIGRATIONS.every((migration) => typeof migration.up === "function"));
+    // Ids are unique and ordered, which is what makes "run once" deterministic.
+    const ids = MIGRATIONS.map((migration) => migration.id);
+    assert.equal(new Set(ids).size, ids.length);
+    assert.deepEqual([...ids].sort(), ids);
 });

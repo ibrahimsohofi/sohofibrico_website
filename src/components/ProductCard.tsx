@@ -1,4 +1,4 @@
-import { ArrowUpRight, Check, Plus } from "lucide-react";
+import { ArrowUpRight, Check, Heart, Plus } from "lucide-react";
 import { aisleVars } from "../lib/catalogUi";
 import { useShop } from "../lib/context";
 import { type Product, isLowStock, lineLimit, reference } from "../lib/shop";
@@ -6,12 +6,14 @@ import { Price } from "./Primitives";
 import { ProductVisual } from "./ProductVisual";
 
 export function ProductCard({ product: p, index = 0 }: { product: Product; index?: number }) {
-  const { t, fill, nav, addToCart, quantityOf, categoryLabel, productName, settings } = useShop();
+  const { t, fill, nav, addToCart, quantityOf, categoryLabel, productName, settings, isFavourite, toggleFavourite, notify } =
+    useShop();
   const qty = quantityOf(p.id);
   const limit = lineLimit(p, settings);
   const out = p.stock < 1;
   const low = isLowStock(p);
   const title = productName(p);
+  const fav = isFavourite(p.id);
 
   return (
     <article
@@ -34,6 +36,22 @@ export function ProductCard({ product: p, index = 0 }: { product: Product; index
         <span className="pcard-open">
           <ArrowUpRight size={16} />
         </span>
+      </button>
+
+      {/* Sibling of the visual button: nesting buttons is invalid and would hijack the card's click. */}
+      <button
+        type="button"
+        className={`pcard-fav${fav ? " is-on" : ""}`}
+        aria-label={`${fav ? t.removeFavourite : t.addFavourite} — ${title}`}
+        aria-pressed={fav}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          toggleFavourite(p.id);
+          notify({ tone: "ok", title: fav ? t.wishlistRemoved : t.wishlistAdded, text: title });
+        }}
+      >
+        <Heart size={17} strokeWidth={2.2} />
       </button>
 
       <div className="pcard-body">

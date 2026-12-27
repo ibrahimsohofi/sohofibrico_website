@@ -144,6 +144,23 @@ Both suites drop and recreate their own tables, refuse any other database name, 
 
 Build with `bun run build` (or `npm run build`). The static host must serve `index.html` as a fallback for `/catalogue`, `/commandes`, and `/produit/:id` routes. Deploy the `backend/` API separately as a persistent Node service, configure MySQL and the public API origin, and then build the frontend. Regenerate `public/catalog.json` before publishing a fresh static catalogue.
 
+### Promo codes, back-in-stock alerts and delivery estimate
+
+**Promo codes** live in `shop_promos` (migration 0004) and are managed from the command line:
+
+```bash
+cd backend
+node scripts/promo.js add BIENVENUE10 percent 10 --min 200 --max-uses 500
+node scripts/promo.js add REMISE50 fixed 50 --until 2027-01-31
+node scripts/promo.js list | disable <code> | enable <code>
+```
+
+`POST /api/shop/promo/validate {code, items, delivery_method}` prices the basket from the database and answers the discount (`PROMO_INVALID` 404, `PROMO_EXPIRED` / `PROMO_USED_UP` / `PROMO_MIN_SUBTOTAL` 409). At checkout `POST /api/shop/orders` accepts `promo_code` and an `expectedQuote.discount`; the row is locked `FOR UPDATE`, the redemption is counted in the same transaction, and `discount` / `promo_code` are stored on the order and shown on the receipt. Discounts apply to the subtotal (before delivery) and never exceed it.
+
+**Back-in-stock alerts**: an out-of-stock product page shows “Prévenez-moi quand il revient” (`POST /api/shop/stock-alerts {product_id, email?, phone?, language?}`, table `shop_stock_alerts`, migration 0005). The 30-second worker sends the message on every configured channel as soon as the product has free-to-sell units again (one successful channel marks it sent; 3 failed passes cancel it; requests expire after 60 days). Without a provider the alerts stay pending and nothing is consumed.
+
+**Delivery estimate**: `SHOP_DELIVERY_ESTIMATE` / `SHOP_DELIVERY_ESTIMATE_AR` are published in the catalogue settings and shown in the cart drawer and checkout summary (frontend default when empty).
+
 ### Going online
 
 [`DEPLOYMENT.md`](DEPLOYMENT.md) is the launch runbook: managed MySQL, the API container (`backend/Dockerfile`), Netlify build variables, message providers, the first staff account and the post-launch smoke test. `.env.production.example` lists every storefront variable, and `bun run preflight` reports what is still missing before the shop can take real orders (legal identifiers, absolute API URL, secrets, message channels, staff alerts). Crawl files come from `SITE_URL=https://… bun run sitemap`.

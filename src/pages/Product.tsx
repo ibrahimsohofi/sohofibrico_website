@@ -1,5 +1,5 @@
-import { ArrowRight, Banknote, ChevronRight, MessageCircle, ShoppingBag, Store, Truck } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { ArrowRight, Banknote, ChevronRight, Heart, MessageCircle, ShoppingBag, Store, Truck } from "lucide-react";
+import { type FormEvent, type ReactNode, useEffect, useMemo, useState } from "react";
 import { Price, QtyStepper, SectionHead } from "../components/Primitives";
 import { ProductGrid } from "../components/ProductCard";
 import { Barcode, ProductVisual } from "../components/ProductVisual";
@@ -8,6 +8,8 @@ import { useDocumentTitle, useShop } from "../lib/context";
 import type { Dict, Lang } from "../lib/i18n";
 import { DEFAULT_IMAGE, absoluteUrl, applyJsonLd, applySeo, clearJsonLd } from "../lib/seo";
 import {
+  API,
+  LIVE_ORDERING,
   type Product,
   freeDeliveryFrom,
   imageUrl,
@@ -137,6 +139,112 @@ function ProductSkeleton() {
   );
 }
 
+type AlertState = { tone: "ok" | "warn"; text: string };
+
+/**
+ * Back-in-stock alert for out-of-stock products: an e-mail or a phone number is
+ * enough. Needs the live API, so the static catalogue only shows the offline note.
+ */
+function StockAlert({ p }: { p: Product }) {
+  const { t, lang } = useShop();
+  const [email, setEmail] = useState("");
+  const [phone, setPhone] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [invalid, setInvalid] = useState<"email" | "phone" | "">("");
+  const [status, setStatus] = useState<AlertState | null>(null);
+  const offline = !LIVE_ORDERING;
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (busy || offline) return;
+    const mail = email.trim();
+    const tel = phone.trim();
+    setInvalid("");
+    if (!mail && !tel) {
+      setStatus({ tone: "warn", text: t.stockAlertContactRequired });
+      return;
+    }
+    setBusy(true);
+    setStatus(null);
+    try {
+      const res = await fetch(`${API}/api/shop/stock-alerts`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ product_id: p.id, email: mail, phone: tel, language: lang }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 201 && data?.success) {
+        if (data.alert?.in_stock) {
+          setStatus({ tone: "ok", text: t.stockAlertInStock });
+        } else {
+          setStatus({ tone: "ok", text: t.stockAlertDone });
+          setEmail("");
+          setPhone("");
+        }
+        return;
+      }
+      if (data?.field === "email" || data?.field === "phone") setInvalid(data.field);
+      const server = lang === "fr" && typeof data?.error === "string" ? data.error.trim() : "";
+      setStatus({ tone: "warn", text: server || t.stockAlertFailed });
+    } catch {
+      setStatus({ tone: "warn", text: t.stockAlertFailed });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="stock-alert" aria-labelledby="stock-alert-title">
+      <h2 id="stock-alert-title">{t.stockAlertTitle}</h2>
+      <p className="stock-alert-text">{t.stockAlertText}</p>
+      {offline ? (
+        <p className="stock-alert-status is-warn">{t.stockAlertOffline}</p>
+      ) : (
+        <form className="stock-alert-form" onSubmit={submit} noValidate>
+          <div className="field-row">
+            <div className={`field${invalid === "email" ? " is-invalid" : ""}`}>
+              <label htmlFor="stock-alert-email">{t.stockAlertEmail}</label>
+              <input
+                id="stock-alert-email"
+                name="email"
+                type="email"
+                dir="ltr"
+                inputMode="email"
+                autoComplete="email"
+                value={email}
+                disabled={busy}
+                onChange={(event) => setEmail(event.target.value)}
+              />
+            </div>
+            <div className={`field${invalid === "phone" ? " is-invalid" : ""}`}>
+              <label htmlFor="stock-alert-phone">{t.stockAlertPhone}</label>
+              <input
+                id="stock-alert-phone"
+                name="phone"
+                type="tel"
+                dir="ltr"
+                inputMode="tel"
+                autoComplete="tel"
+                value={phone}
+                disabled={busy}
+                onChange={(event) => setPhone(event.target.value)}
+              />
+            </div>
+          </div>
+          <div className="stock-alert-actions">
+            <button type="submit" className="btn btn-primary" disabled={busy}>
+              {busy ? t.stockAlertBusy : t.stockAlertSubmit}
+            </button>
+            {status && (
+              <output className={`stock-alert-status is-${status.tone}`}>{status.text}</output>
+            )}
+          </div>
+        </form>
+      )}
+    </section>
+  );
+}
+
 function ProductDetail({ p }: { p: Product }) {
   const {
     t,
@@ -153,6 +261,9 @@ function ProductDetail({ p }: { p: Product }) {
     unitLabel,
     goCatalog,
     nav,
+    isFavourite,
+    toggleFavourite,
+    notify,
   } = useShop();
   const [qty, setQty] = useState(1);
   useEffect(() => {
@@ -167,6 +278,7 @@ function ProductDetail({ p }: { p: Product }) {
   const remaining = Math.max(0, limit - inCart);
   const out = p.stock < 1;
   const low = isLowStock(p);
+  const fav = isFavourite(p.id);
   const quantity = Math.min(qty, Math.max(1, remaining));
   const spec = productSpec(p.name);
   const swatch = productSwatch(p.name);
@@ -302,7 +414,10 @@ function ProductDetail({ p }: { p: Product }) {
             </p>
 
             {out ? (
-              <p className="product-out">{t.outOfStockHint}</p>
+              <>
+                <p className="product-out">{t.outOfStockHint}</p>
+                <StockAlert p={p} />
+              </>
             ) : (
               <>
                 <div className="product-buy">
@@ -320,6 +435,19 @@ function ProductDetail({ p }: { p: Product }) {
                 <p className="product-cartnote">{cartNote}</p>
               </>
             )}
+
+            <button
+              type="button"
+              className={`btn btn-ghost product-fav${fav ? " is-on" : ""}`}
+              aria-pressed={fav}
+              onClick={() => {
+                toggleFavourite(p.id);
+                notify({ tone: "ok", title: fav ? t.wishlistRemoved : t.wishlistAdded, text: name });
+              }}
+            >
+              <Heart size={18} strokeWidth={2.2} />
+              {fav ? t.removeFavourite : t.addFavourite}
+            </button>
 
             {wa && (
               <a className="btn btn-ghost btn-block product-wa" href={wa} target="_blank" rel="noreferrer">

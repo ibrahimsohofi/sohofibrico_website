@@ -49,15 +49,21 @@ export const SORTS: Sort[] = ["relevance", "best", "price-asc", "price-desc", "n
 export type Filters = {
   query: string;
   category: string;
+  /** "all" or the exact brand name (products carry `brand` when the catalogue has one). */
+  brand: string;
   maxPrice: number | null;
   inStock: boolean;
+  /** Only the products saved in the browser wishlist. */
+  favourites: boolean;
   sort: Sort;
 };
 export const EMPTY_FILTERS: Filters = {
   query: "",
   category: "all",
+  brand: "all",
   maxPrice: null,
   inStock: false,
+  favourites: false,
   sort: "relevance",
 };
 export const filtersFromSearch = (search: string): Filters => {
@@ -67,8 +73,10 @@ export const filtersFromSearch = (search: string): Filters => {
   return {
     query: params.get("q") || "",
     category: params.get("category") || "all",
+    brand: params.get("brand") || "all",
     maxPrice: Number.isFinite(max) && max > 0 ? max : null,
     inStock: params.get("stock") === "1",
+    favourites: params.get("fav") === "1",
     sort: SORTS.includes(sort) ? sort : "relevance",
   };
 };
@@ -76,8 +84,10 @@ export const filtersToSearch = (f: Filters) => {
   const params = new URLSearchParams();
   if (f.query.trim()) params.set("q", f.query.trim());
   if (f.category !== "all") params.set("category", f.category);
+  if (f.brand !== "all") params.set("brand", f.brand);
   if (f.maxPrice !== null) params.set("max", String(f.maxPrice));
   if (f.inStock) params.set("stock", "1");
+  if (f.favourites) params.set("fav", "1");
   if (f.sort !== "relevance") params.set("sort", f.sort);
   const text = params.toString();
   return text ? `?${text}` : "";
@@ -591,6 +601,17 @@ function useShopState() {
     [],
   );
 
+  /* wishlist / favourites: a browser-local list of product ids, newest first */
+  const [wishlist, setWishlist] = useState<number[]>(() => storedJson(STORAGE_KEYS.wishlist, [], isNumberArray));
+  useEffect(() => {
+    store(STORAGE_KEYS.wishlist, JSON.stringify(wishlist));
+  }, [wishlist]);
+  const isFavourite = useCallback((id: number) => wishlist.includes(id), [wishlist]);
+  const toggleFavourite = useCallback((id: number) => {
+    setWishlist((old) => (old.includes(id) ? old.filter((x) => x !== id) : [id, ...old].slice(0, 200)));
+  }, []);
+  const favouriteCount = wishlist.length;
+
   return {
     lang,
     setLang,
@@ -644,6 +665,10 @@ function useShopState() {
     setSuccessOrder,
     viewed,
     markViewed,
+    wishlist,
+    favouriteCount,
+    isFavourite,
+    toggleFavourite,
     customer,
     authToken,
     signup,
