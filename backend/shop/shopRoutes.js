@@ -3,7 +3,12 @@
 //   GET  /api/shop/catalog                 -> { success, catalog }
 //   POST /api/shop/orders                  -> { success, order }    cash-on-delivery order with stock holds
 //   GET  /api/shop/orders/:number?phone=   -> { success, order }    status lookup (phone must match)
+//   POST /api/shop/orders/:number/cancel   -> { success, order }    customer cancels their own pending order
 //   GET  /api/shop/orders                  -> { success, orders }   the signed-in customer's own orders (Bearer)
+//
+// A customer may cancel an order only while it is still pending (the shop has not confirmed it yet).
+// Cancelling releases the stock hold at once, records an audit event and notifies the customer on
+// the configured channels. Confirmed, shipped or delivered orders are cancelled by staff only.
 //
 // Products.remaining_stock remains physical on-hand stock. Active COD reservations are stored separately
 // and deducted from public availability. Order creation locks products in ascending ID order, checks live
@@ -15,6 +20,8 @@
 const {randomInt, createHash} = require("node:crypto");
 const {buildCatalog, shopSettings, deliveryFeeFor, round2, isSellable, toShopProduct} = require("./catalogRules");
 const {EMAIL_PATTERN, normaliseEmail, resolveCustomer} = require("./customerAuth");
+const {notifyOrderStatus, outcomeNote} = require("./notify");
+const {normalisePhone} = require("./phone");
 
 const ORDER_STATUSES = ["pending", "confirmed", "shipped", "delivered", "cancelled"];
 const MAX_LINES = 100;
@@ -28,6 +35,7 @@ const CATALOG_CACHE_MS = 5 * 1000;
 const ORDER_RATE_LIMIT = {windowMs: 10 * 60 * 1000, max: 8};
 const LOOKUP_RATE_LIMIT = {windowMs: 10 * 60 * 1000, max: 24};
 const ACCOUNT_ORDERS_RATE_LIMIT = {windowMs: 10 * 60 * 1000, max: 60};
+const CANCEL_RATE_LIMIT = {windowMs: 10 * 60 * 1000, max: 10};
 const EXPIRY_BATCH_SIZE = 100;
 const EXPIRY_INTERVAL_MS = 30 * 1000;
 
@@ -233,15 +241,6 @@ const expireShopReservations = async (pool, batchSize = EXPIRY_BATCH_SIZE) => {
     }
 };
 
-/** Moroccan phone -> "0XXXXXXXXX" (10 digits, 05/06/07/08) or null. Accepts +212 / 00212 / spaces / dashes. */
-const normalisePhone = (value) => {
-    let digits = String(value ?? "").replace(/\D/g, "");
-    if (digits.startsWith("00212")) digits = digits.slice(5);
-    else if (digits.startsWith("212")) digits = digits.slice(3);
-    if (digits.length === 9) digits = `0${digits}`;
-    return /^0[5-8]\d{8}$/.test(digits) ? digits : null;
-};
-
 const clean = (value, max) => {
     const text = String(value ?? "").trim().replace(/\s+/g, " ");
     return text ? text.slice(0, max) : "";
@@ -432,10 +431,12 @@ const createRateLimiter = ({windowMs, max}) => {
  * @param {import("express").Express} app
  * @param {() => import("mysql2/promise").Pool} getPool
  */
-const registerShopRoutes = (app, getPool) => {
+const registerShopRoutes = (app, getPool, options = {}) => {
+    const env = () => options.env ?? process.env;
     const allowOrder = createRateLimiter(ORDER_RATE_LIMIT);
     const allowLookup = createRateLimiter(LOOKUP_RATE_LIMIT);
     const allowAccountOrders = createRateLimiter(ACCOUNT_ORDERS_RATE_LIMIT);
+    const allowCancel = createRateLimiter(CANCEL_RATE_LIMIT);
 
     /** The account behind a request, or a 401 response already sent. Throws only on database faults. */
     const callerOf = async (req, res, pool) => {
@@ -714,6 +715,132 @@ const registerShopRoutes = (app, getPool) => {
         } catch (error) {
             console.error("Shop order status error:", error);
             res.status(500).json({success: false, error: "Commande indisponible"});
+        }
+    });
+
+    // A shopper cancels their own order while it is still pending. Proof of ownership is either
+    // the signed-in account that placed it, or the phone number used to place it (guest orders).
+    app.post("/api/shop/orders/:number/cancel", async (req, res) => {
+        const number = clean(req.params.number, 40).toUpperCase();
+        if (!number) return res.status(400).json({success: false, error: "Numéro de commande requis"});
+        if (!allowCancel(req.ip || "unknown")) {
+            return res.status(429).json({success: false, error: "Trop de demandes, réessayez plus tard"});
+        }
+        const pool = getPool();
+        let accountId = null;
+        try {
+            const caller = await resolveCustomer(req, pool, env());
+            if (caller.kind === "expired") {
+                return res.status(401).json({
+                    success: false,
+                    code: "SESSION_EXPIRED",
+                    error: "Session expirée, reconnectez-vous"
+                });
+            }
+            if (caller.kind === "customer") accountId = Number(caller.customer.id);
+        } catch (error) {
+            console.error("Shop cancel session lookup error:", error);
+            return res.status(500).json({success: false, error: "La commande n'a pas pu être annulée"});
+        }
+        const phone = normalisePhone(req.body?.phone);
+        // An account that placed the order is identified by its token; a guest must give the phone.
+        if (accountId === null && !phone) {
+            return res.status(400).json({success: false, error: "Téléphone requis", field: "phone"});
+        }
+
+        let connection;
+        try {
+            connection = await pool.getConnection();
+            await connection.beginTransaction();
+            // Lock the order row first: two cancel requests for the same order must not both succeed.
+            const [rows] = await connection.execute(
+                "SELECT * FROM shop_orders WHERE order_number = ? LIMIT 1 FOR UPDATE",
+                [number]
+            );
+            if (rows.length === 0) {
+                await connection.rollback();
+                return res.status(404).json({success: false, error: "Commande introuvable"});
+            }
+            const order = rows[0];
+            // Owned by the signed-in account behind the order, or — for an order that no account
+            // has claimed yet (placed as a guest, e.g. before signing up) — by whoever proves the
+            // phone it was placed with. An order attached to another account stays hidden.
+            const owns =
+                (accountId !== null && Number(order.customer_id) === accountId) ||
+                (order.customer_id === null && phone !== null && order.customer_phone === phone);
+            if (!owns) {
+                await connection.rollback();
+                return res.status(404).json({success: false, error: "Commande introuvable"});
+            }
+            if (order.status !== "pending") {
+                await connection.rollback();
+                const messages = {
+                    confirmed: "Commande déjà confirmée : contactez-nous pour l'annuler",
+                    shipped: "Commande déjà expédiée : elle ne peut plus être annulée",
+                    delivered: "Commande déjà livrée : elle ne peut plus être annulée",
+                    cancelled: "Commande déjà annulée"
+                };
+                return res.status(409).json({
+                    success: false,
+                    code: "NOT_CANCELLABLE",
+                    error: messages[order.status] || "Cette commande ne peut plus être annulée"
+                });
+            }
+            // Release the hold immediately: the units go back on sale, even if the expiry worker has not run.
+            await connection.execute(
+                "UPDATE shop_stock_reservations SET status = 'released' WHERE order_id = ? AND status = 'reserved'",
+                [order.id]
+            );
+            await connection.execute(
+                "UPDATE shop_orders SET status = 'cancelled', reservation_expires_at = NULL WHERE id = ?",
+                [order.id]
+            );
+            await recordOrderEvent(connection, {
+                orderId: order.id,
+                type: "cancelled",
+                note: accountId !== null ? "Annulée par le client (compte)" : "Annulée par le client (numéro de commande)"
+            });
+            await connection.commit();
+            invalidateShopCatalog();
+
+            // Confirm the cancellation back to the shopper on every configured channel.
+            let notifications = [];
+            try {
+                notifications = await notifyOrderStatus(order, "cancelled", env());
+                for (const outcome of notifications) {
+                    await recordOrderEvent(pool, {
+                        orderId: order.id,
+                        type: "notified",
+                        note: outcomeNote(outcome)
+                    });
+                }
+            } catch (error) {
+                console.error("Shop cancel notification error:", error.message);
+            }
+
+            const saved = await loadOrder(pool, "id = ?", [order.id]);
+            res.json({
+                success: true,
+                order: saved,
+                notifications: notifications.map((outcome) => ({
+                    channel: outcome.channel,
+                    ok: outcome.ok,
+                    to: outcome.to,
+                    reason: outcome.reason
+                }))
+            });
+        } catch (error) {
+            if (connection) {
+                try {
+                    await connection.rollback();
+                } catch {
+                    /* already rolled back */
+                }
+            }
+            console.error("Shop order cancel error:", error);
+            res.status(500).json({success: false, error: "La commande n'a pas pu être annulée"});
+        } finally {
+            if (connection) connection.release();
         }
     });
 };

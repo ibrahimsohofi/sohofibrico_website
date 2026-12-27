@@ -2733,6 +2733,179 @@
   color: var(--orange-ink);
 }
 
+/* actions under the slip: print, and cancel while the order is still pending */
+.receipt-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  max-inline-size: 700px;
+  margin-block-start: 22px;
+}
+
+.receipt-actions .btn {
+  flex: 0 1 auto;
+}
+
+.receipt-actions .btn-cancel-order {
+  color: var(--bad);
+  border-color: var(--bad);
+}
+
+.receipt-actions .btn-cancel-order:hover:not(:disabled) {
+  background: var(--bad-soft);
+}
+
+.receipt-cancel-hint {
+  max-inline-size: 700px;
+  margin-block-start: 10px;
+  color: var(--ink-3);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+/* inline confirmation: no browser confirm() inside the preview iframe */
+.receipt-confirm {
+  max-inline-size: 700px;
+  margin-block-start: 18px;
+  padding: 18px 20px;
+  border: 2px solid var(--bad);
+  border-radius: var(--r);
+  background: var(--bad-soft);
+  color: var(--ink);
+  box-shadow: 5px 5px 0 var(--bad);
+  animation: rise 0.35s var(--ease-out) both;
+}
+
+.receipt-confirm > b {
+  display: block;
+  font: 700 17px/1.2 var(--f-body);
+}
+
+.receipt-confirm > p {
+  margin-block: 8px 14px;
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+.receipt-confirm .form-alert {
+  margin-block-end: 14px;
+}
+
+.receipt-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+/* ---------- Crash screen (React error boundary) ---------- */
+.crash {
+  display: grid;
+  place-items: center;
+  min-block-size: 100dvh;
+  padding: clamp(20px, 6vw, 64px);
+  background:
+    linear-gradient(rgba(11, 35, 64, 0.05) 1px, transparent 1px) 0 0 / 100% 28px,
+    var(--paper);
+  color: var(--ink);
+}
+
+.crash-card {
+  max-inline-size: 520px;
+  padding: clamp(26px, 5vw, 44px);
+  border: 2px solid var(--rule);
+  border-radius: var(--r);
+  background: var(--card);
+  box-shadow: 8px 8px 0 var(--orange);
+}
+
+.crash-kicker {
+  display: inline-block;
+  padding: 6px 10px 5px;
+  border: 2px solid var(--orange-ink);
+  background: var(--orange-soft);
+  color: var(--orange-ink);
+  font: 700 11px/1 var(--f-mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.crash-title {
+  margin-block: 18px 12px;
+  font: 800 clamp(34px, 6vw, 54px) / 0.95 var(--f-display);
+  letter-spacing: -0.01em;
+  text-transform: uppercase;
+}
+
+.crash-text {
+  margin-block-end: 24px;
+  color: var(--ink-2);
+  font-size: 15px;
+  line-height: 1.6;
+}
+
+.crash-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+/* ---------- Print: only the order receipt goes on paper ---------- */
+@media print {
+  .topbar,
+  .masthead,
+  .aisle-strip,
+  .skip-link,
+  .footer,
+  .toasts,
+  .buybar,
+  .dialog,
+  .dialog-scrim,
+  .crumbs,
+  .page-head,
+  .orders-side,
+  .orders-lookup,
+  .orders-cta,
+  .orders-lookup-offer,
+  .account-orders .track-card,
+  .success-banner,
+  .success-actions,
+  .verify-card,
+  .receipt-actions,
+  .receipt-cancel-hint,
+  .receipt-confirm {
+    display: none !important;
+  }
+
+  html,
+  body {
+    background: #fff !important;
+  }
+
+  .orders-layout {
+    display: block;
+    padding-inline: 0;
+  }
+
+  .orders-main {
+    max-inline-size: none;
+  }
+
+  .receipt-wrap {
+    max-inline-size: none;
+    margin: 0;
+    filter: none;
+    animation: none;
+  }
+
+  .receipt {
+    background: #fff;
+    box-shadow: none;
+    border: 1.5px solid #0b2340;
+    -webkit-mask: none;
+    mask: none;
+  }
+}
+
 /* status stamp */
 .status-chip {
   --tone: var(--ink);

@@ -1,5 +1,6 @@
 import {
   ArrowRight,
+  Ban,
   Banknote,
   Check,
   ChevronRight,
@@ -7,6 +8,7 @@ import {
   LogOut,
   MessageCircle,
   Package,
+  Printer,
   RefreshCw,
   Search,
   Store,
@@ -31,85 +33,159 @@ const itemCount = (order: Order) => order.items?.reduce((sum, item) => sum + ite
 /** Stable numeric seed for the decorative barcode of an order number. */
 const seedOf = (text: string) => [...text].reduce((sum, ch, i) => sum + ch.charCodeAt(0) * (i + 1), 0);
 
-function Receipt({ order }: { order: Order }) {
-  const { t, fill, lang } = useShop();
-  const date = formatDate(order.created_at, lang);
-  const status = statusLabel(order, t);
-  const pickup = order.delivery?.method === "pickup";
-  const count = itemCount(order);
+/**
+ * Order slip. `phone` is only needed for a guest order: the API identifies a signed-in
+ * shopper by their session, while a guest proves ownership with the phone used to order.
+ */
+function Receipt({ order, phone }: { order: Order; phone?: string }) {
+  const { t, fill, lang, customer, cancelOrder, notify } = useShop();
+  // The lookup receipt lives in page state, not the account list: keep the cancelled copy here
+  // so it flips to "annulée" without a re-fetch. Every piece of local state is tagged with the
+  // order number it belongs to, so switching rows never carries a confirmation to another order.
+  const [cancelled, setCancelled] = useState<{ number: string; order: Order } | null>(null);
+  const [confirmNumber, setConfirmNumber] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [cancelError, setCancelError] = useState<{ number: string; message: string } | null>(null);
+  const number = order.order_number;
+  const live = cancelled?.number === number ? cancelled.order : order;
+  const confirming = confirmNumber === number;
+  const canCancel = live.status === "pending" && LIVE_ORDERING && Boolean(customer || phone);
+  const errorForThis = cancelError?.number === number ? cancelError.message : "";
+  const date = formatDate(live.created_at, lang);
+  const status = statusLabel(live, t);
+  const pickup = live.delivery?.method === "pickup";
+  const count = itemCount(live);
+
+  async function confirmCancel() {
+    setBusy(true);
+    setCancelError(null);
+    try {
+      const updated = await cancelOrder(number, phone);
+      setCancelled({ number, order: updated });
+      setConfirmNumber(null);
+      notify({ tone: "ok", title: t.cancelOrderDone, text: t.cancelOrderDoneText });
+    } catch (err) {
+      setCancelError({ number, message: err instanceof Error ? err.message : t.errNetwork });
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
-    <div className="receipt-wrap">
-      <article className="receipt" aria-label={`${t.orderNum} ${order.order_number}`}>
-        <header className="receipt-head">
-          <div>
-            <span className="receipt-label">{t.orderNum}</span>
-            <b className="receipt-number">{order.order_number}</b>
-            <CopyButton text={order.order_number} label={t.copyNumber} copiedLabel={t.copied} />
-          </div>
-          <span className={`status-chip status-${order.status}`}>{status}</span>
-        </header>
-        {date && <p className="receipt-date">{fill(t.placedOn, { date })}</p>}
+    <>
+      <div className="receipt-wrap">
+        <article className="receipt" aria-label={`${t.orderNum} ${live.order_number}`}>
+          <header className="receipt-head">
+            <div>
+              <span className="receipt-label">{t.orderNum}</span>
+              <b className="receipt-number">{live.order_number}</b>
+              <CopyButton text={live.order_number} label={t.copyNumber} copiedLabel={t.copied} />
+            </div>
+            <span className={`status-chip status-${live.status}`}>{status}</span>
+          </header>
+          {date && <p className="receipt-date">{fill(t.placedOn, { date })}</p>}
 
-        <section className="receipt-section">
-          <h3>{t.timeline}</h3>
-          <StatusTimeline status={order.status} t={t} />
-        </section>
+          <section className="receipt-section">
+            <h3>{t.timeline}</h3>
+            <StatusTimeline status={live.status} t={t} />
+          </section>
 
-        <section className="receipt-section">
-          <h3>
-            {t.orderedItems}
+          <section className="receipt-section">
+            <h3>
+              {t.orderedItems}
+              <span>
+                {count} {t.items}
+              </span>
+            </h3>
+            <ul className="receipt-lines">
+              {live.items?.map((item) => (
+                <li key={item.product_id}>
+                  <span className="q">{item.quantity}×</span>
+                  <span>{item.name}</span>
+                  <b>
+                    {money(item.line_total ?? item.quantity * item.unit_price)} {t.currency}
+                  </b>
+                </li>
+              ))}
+            </ul>
+          </section>
+
+          <dl className="receipt-totals">
+            <div>
+              <dt>{t.subtotal}</dt>
+              <dd>
+                {money(live.subtotal)} {t.currency}
+              </dd>
+            </div>
+            <div>
+              <dt>{t.deliveryFee}</dt>
+              <dd className={live.delivery_fee === 0 ? "is-free" : ""}>
+                {live.delivery_fee === 0 ? t.free : `${money(live.delivery_fee)} ${t.currency}`}
+              </dd>
+            </div>
+            <div className="grand">
+              <dt>{t.total}</dt>
+              <dd>
+                {money(live.total)} <small>{t.currency}</small>
+              </dd>
+            </div>
+          </dl>
+
+          <footer className="receipt-foot">
+            <Barcode id={seedOf(live.order_number)} />
             <span>
-              {count} {t.items}
+              {pickup ? <Store size={14} /> : <Truck size={14} />}
+              {pickup ? t.storePickup : t.homeDelivery}
             </span>
-          </h3>
-          <ul className="receipt-lines">
-            {order.items?.map((item) => (
-              <li key={item.product_id}>
-                <span className="q">{item.quantity}×</span>
-                <span>{item.name}</span>
-                <b>
-                  {money(item.line_total ?? item.quantity * item.unit_price)} {t.currency}
-                </b>
-              </li>
-            ))}
-          </ul>
-        </section>
+            <span>
+              <Banknote size={14} />
+              {t.secure}
+            </span>
+          </footer>
+        </article>
+      </div>
 
-        <dl className="receipt-totals">
-          <div>
-            <dt>{t.subtotal}</dt>
-            <dd>
-              {money(order.subtotal)} {t.currency}
-            </dd>
+      <div className="receipt-actions">
+        <button type="button" className="btn btn-ghost" onClick={() => window.print()}>
+          <Printer size={17} strokeWidth={2.2} />
+          {t.printReceipt}
+        </button>
+        {canCancel && !confirming && (
+          <button type="button" className="btn btn-ghost btn-cancel-order" onClick={() => setConfirmNumber(number)}>
+            <Ban size={17} strokeWidth={2.2} />
+            {t.cancelOrder}
+          </button>
+        )}
+      </div>
+      {canCancel && !confirming && <p className="receipt-cancel-hint">{t.cancelOrderHint}</p>}
+      {confirming && (
+        <div className="receipt-confirm" role="alertdialog" aria-labelledby="cancel-order-title">
+          <b id="cancel-order-title">{t.cancelOrderTitle}</b>
+          <p>{t.cancelOrderText}</p>
+          {errorForThis && (
+            <p className="form-alert" role="alert">
+              {errorForThis}
+            </p>
+          )}
+          <div className="receipt-confirm-actions">
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => {
+                setConfirmNumber(null);
+                setCancelError(null);
+              }}
+              disabled={busy}
+            >
+              {t.cancelOrderKeep}
+            </button>
+            <button type="button" className="btn btn-primary" onClick={() => void confirmCancel()} disabled={busy}>
+              {busy ? t.cancelOrderBusy : t.cancelOrderYes}
+            </button>
           </div>
-          <div>
-            <dt>{t.deliveryFee}</dt>
-            <dd className={order.delivery_fee === 0 ? "is-free" : ""}>
-              {order.delivery_fee === 0 ? t.free : `${money(order.delivery_fee)} ${t.currency}`}
-            </dd>
-          </div>
-          <div className="grand">
-            <dt>{t.total}</dt>
-            <dd>
-              {money(order.total)} <small>{t.currency}</small>
-            </dd>
-          </div>
-        </dl>
-
-        <footer className="receipt-foot">
-          <Barcode id={seedOf(order.order_number)} />
-          <span>
-            {pickup ? <Store size={14} /> : <Truck size={14} />}
-            {pickup ? t.storePickup : t.homeDelivery}
-          </span>
-          <span>
-            <Banknote size={14} />
-            {t.secure}
-          </span>
-        </footer>
-      </article>
-    </div>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -204,6 +280,7 @@ export function OrdersPage() {
     nav,
     goCatalog,
     successOrder,
+    successPhone,
     setSuccessOrder,
     recentOrders,
     settings,
@@ -307,7 +384,7 @@ export function OrdersPage() {
                   <span>{t.orderThanks}</span>
                 </div>
               </div>
-              <Receipt order={successOrder} />
+              <Receipt order={successOrder} phone={customer ? undefined : successPhone || undefined} />
               <div className="success-actions">
                 <button type="button" className="btn btn-ink" onClick={() => goCatalog()}>
                   {t.continue}
@@ -424,7 +501,7 @@ export function OrdersPage() {
                 </div>
               </form>
               )}
-              {found && <Receipt order={found} />}
+              {found && <Receipt order={found} phone={normalisePhone(phone) || undefined} />}
             </>
           )}
         </div>

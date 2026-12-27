@@ -8,7 +8,7 @@
 //
 // Nothing here throws for an unconfigured channel: callers get {ok:false, reason:"not_configured"}
 // and decide what to tell staff. Network / provider failures are logged and reported, never thrown.
-const {normalisePhone} = require("./shopRoutes");
+const {normalisePhone} = require("./phone");
 
 const RESEND_DEFAULT_BASE = "https://api.resend.com";
 const CURRENCY_LABEL = "DH";

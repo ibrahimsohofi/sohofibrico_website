@@ -233,7 +233,8 @@ function CheckoutForm({ session }: { session: CheckoutSession }) {
       attemptRef.current = null;
       unstore(STORAGE_KEYS.attempt);
       setStorageWarning(false);
-      completeOrder(data.order);
+      // Guest orders keep their phone for the receipt's cancel button; accounts use their session.
+      completeOrder(data.order, customer ? undefined : (normalisePhone(payload.customer.phone) ?? undefined));
     } catch (err) {
       setOrderError(err instanceof Error ? err.message : t.errNetwork);
     } finally {

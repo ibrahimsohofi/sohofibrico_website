@@ -7,6 +7,7 @@ import "./styles/info.css";
 import "./styles/auth.css";
 import "./styles/rtl.css";
 import App from "./App.tsx";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { ShopProvider } from "./lib/context";
 
 const rootElement = document.getElementById("root");
@@ -16,6 +17,8 @@ if (!rootElement) {
 
 createRoot(rootElement).render(
   <ShopProvider>
-    <App />
+    <ErrorBoundary>
+      <App />
+    </ErrorBoundary>
   </ShopProvider>,
 );

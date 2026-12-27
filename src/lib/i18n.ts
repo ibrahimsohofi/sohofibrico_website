@@ -581,6 +581,24 @@ const fr = {
   verifyCodeDone: "Téléphone confirmé.",
   verifySending: "Envoi…",
   verifyChecking: "Vérification…",
+  cancelOrder: "Annuler la commande",
+  cancelOrderTitle: "Annuler cette commande ?",
+  cancelOrderText:
+    "La commande n’est pas encore confirmée : vous pouvez l’annuler maintenant. Les articles réservés sont remis en vente immédiatement et cette action est définitive.",
+  cancelOrderKeep: "Garder la commande",
+  cancelOrderYes: "Oui, annuler",
+  cancelOrderBusy: "Annulation…",
+  cancelOrderDone: "Commande annulée.",
+  cancelOrderDoneText: "Votre commande a bien été annulée. Vous pouvez recommander à tout moment.",
+  cancelOrderTooLate: "Cette commande n’est plus annulable.",
+  cancelOrderHint: "Tant qu’elle n’est pas confirmée, vous pouvez annuler cette commande depuis cette page.",
+  printReceipt: "Imprimer le reçu",
+  titleError: "Une erreur est survenue — SOHOFIBRICO",
+  errorTitle: "Oups, un pépin.",
+  errorText:
+    "Cette page n’a pas pu s’afficher. Vos données ne sont pas perdues : rechargez la page ou revenez à l’accueil.",
+  errorReload: "Recharger la page",
+  errorHome: "Retour à l’accueil",
 };
 
 export type Dict = typeof fr;
@@ -1138,6 +1156,22 @@ const ar: Dict = {
   verifyCodeDone: "تم تأكيد الهاتف.",
   verifySending: "جارٍ الإرسال…",
   verifyChecking: "جارٍ التحقق…",
+  cancelOrder: "إلغاء الطلب",
+  cancelOrderTitle: "إلغاء هذا الطلب؟",
+  cancelOrderText: "لم يتم تأكيد الطلب بعد: يمكنك إلغاؤه الآن. ستُعاد الكميات المحجوزة للبيع فوراً وهذا الإجراء نهائي.",
+  cancelOrderKeep: "الإبقاء على الطلب",
+  cancelOrderYes: "نعم، ألغِ الطلب",
+  cancelOrderBusy: "جارٍ الإلغاء…",
+  cancelOrderDone: "تم إلغاء الطلب.",
+  cancelOrderDoneText: "تم إلغاء طلبك. يمكنك الطلب من جديد في أي وقت.",
+  cancelOrderTooLate: "لم يعد من الممكن إلغاء هذا الطلب.",
+  cancelOrderHint: "ما لم يتم تأكيد الطلب، يمكنك إلغاؤه من هذه الصفحة.",
+  printReceipt: "طباعة الوصل",
+  titleError: "حدث خطأ — سهوفي بريكو",
+  errorTitle: "عذراً، حدث خلل.",
+  errorText: "تعذّر عرض هذه الصفحة. بياناتك محفوظة: أعد تحميل الصفحة أو عد إلى الرئيسية.",
+  errorReload: "إعادة تحميل الصفحة",
+  errorHome: "العودة إلى الرئيسية",
 };
 
 export const dictionaries = { fr, ar };

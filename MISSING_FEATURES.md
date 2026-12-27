@@ -80,26 +80,26 @@ File references use `path:line`.
 
 ## 4. Missing pages
 
-- [ ] **Legal notice** (mentions légales)
-- [ ] **Terms of sale** (CGV): delivery, COD, returns, warranty
-- [ ] **Privacy policy**: the shop collects names, phones and addresses, so Moroccan law 09-08 and a
+- [x] **Legal notice** (mentions légales) — `LegalPage` (§ mentions légales); company identifiers still to fill in `src/lib/shopInfo.ts`
+- [x] **Terms of sale** (CGV): delivery, COD, returns, warranty
+- [x] **Privacy policy**: the shop collects names, phones and addresses, so Moroccan law 09-08 and a
       CNDP declaration apply
-- [ ] **Returns and warranty policy**
-- [ ] **Contact page** (address, phone, hours, map, form)
-- [ ] **About page**
-- [ ] **FAQ** (delivery times, zones, COD, pickup)
-- [ ] **404 page** (see section 2)
+- [x] **Returns and warranty policy**
+- [x] **Contact page** (address, phone, hours, map, form)
+- [x] **About page**
+- [x] **FAQ** (delivery times, zones, COD, pickup)
+- [x] **404 page** (see section 2)
 
 ---
 
 ## 5. Missing e-commerce features
 
 ### High value
-- [ ] Order confirmation sent to the customer (WhatsApp, SMS or email). Today they only get the on-screen receipt.
+- [x] Order confirmation sent to the customer (WhatsApp, SMS or email). Today they only get the on-screen receipt.
 - [ ] Delivery zones: one flat fee (30 MAD) applies to all of Morocco; no per-city fees, no city list.
-- [ ] Customer can cancel a pending order from the tracking page.
-- [ ] Order history that isn't tied to one browser: recent orders are only in `localStorage`, max 10.
-- [ ] Printable receipt or invoice.
+- [x] Customer can cancel a pending order from the tracking page (`POST /api/shop/orders/:number/cancel`, receipt button + inline confirmation).
+- [x] Order history that isn't tied to one browser: recent orders are only in `localStorage`, max 10. (customer accounts + **Mes commandes**)
+- [x] Printable receipt or invoice (`Imprimer le reçu` + `@media print` sheet).
 
 ### Nice to have
 - [ ] "Notify me when back in stock" for the 549 out-of-stock products
@@ -140,7 +140,7 @@ Related gaps on the Products Manager side (separate repo, per README):
 - [ ] No Product structured data (JSON-LD) for Google Shopping / rich results.
 - [ ] Whole catalogue loaded up front: `catalog.json` is 619 KB (104 KB gzipped). The live API also
       returns all products on every request (5-second cache).
-- [ ] No React error boundary: one render error blanks the whole page.
+- [x] No React error boundary: one render error blanks the whole page. (`src/components/ErrorBoundary.tsx` wraps the app)
 - [ ] No analytics.
 
 ---

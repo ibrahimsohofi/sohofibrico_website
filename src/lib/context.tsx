@@ -166,6 +166,9 @@ function useShopState() {
   const filtersRef = useRef(filters);
   filtersRef.current = filters;
   const [successOrder, setSuccessOrder] = useState<Order | null>(null);
+  // Phone the freshly placed order was sent with (guest checkout only): lets the guest cancel
+  // it from the receipt without typing it again. Never persisted, cleared on navigation.
+  const [successPhone, setSuccessPhone] = useState("");
 
   const nav = useCallback((next: View, id?: number) => {
     const url =
@@ -188,6 +191,7 @@ function useShopState() {
     setView(next);
     setProductId(next === "product" ? (id ?? null) : null);
     setSuccessOrder(null);
+    setSuccessPhone("");
     window.scrollTo({ top: 0, behavior: "smooth" });
   }, []);
   useEffect(() => {
@@ -197,6 +201,7 @@ function useShopState() {
       setProductId(next === "product" ? productIdFromPath(location.pathname) : null);
       if (next === "catalog") setFiltersState(filtersFromSearch(location.search));
       setSuccessOrder(null);
+      setSuccessPhone("");
     };
     addEventListener("popstate", pop);
     return () => removeEventListener("popstate", pop);
@@ -349,13 +354,14 @@ function useShopState() {
   useEffect(() => {
     store(STORAGE_KEYS.orders, JSON.stringify(recentOrders));
   }, [recentOrders]);
-  const completeOrder = (order: Order) => {
+  const completeOrder = (order: Order, phone?: string) => {
     setRecentOrders((old) => [order.order_number, ...old.filter((n) => n !== order.order_number)].slice(0, 10));
     setCart([]);
     setCheckout(null);
     setCartOpen(false);
     nav("orders");
     setSuccessOrder(order);
+    setSuccessPhone(phone || "");
   };
 
   /* customer account (sign-up / sign-in) */
@@ -529,6 +535,39 @@ function useShopState() {
     }
   }, [customer]);
 
+  /**
+   * Customer-side cancellation, only while the order is still pending. A signed-in shopper
+   * is identified by the session; a guest order needs the phone it was placed with.
+   * The cancelled order is patched into the account list and the success receipt at once.
+   */
+  const cancelOrder = async (orderNumber: string, phone?: string): Promise<Order> => {
+    if (!API) throw new Error(t.errNetwork);
+    let res: Response;
+    try {
+      res = await fetch(`${API}/api/shop/orders/${encodeURIComponent(orderNumber)}/cancel`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify(phone ? { phone } : {}),
+      });
+    } catch {
+      throw new Error(t.errNetwork);
+    }
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401 && data.code === "SESSION_EXPIRED") {
+      dropAuth();
+      throw new Error(t.authSessionExpired);
+    }
+    if (res.status === 409) throw new Error(data.error || t.cancelOrderTooLate);
+    if (!res.ok || !data.success) throw new Error(data.error || t.errNetwork);
+    const updated = data.order as Order;
+    setMyOrders((old) => old.map((order) => (order.order_number === updated.order_number ? updated : order)));
+    setSuccessOrder((old) => (old && old.order_number === updated.order_number ? updated : old));
+    return updated;
+  };
+
   /* recently viewed */
   const [viewed, setViewed] = useState<number[]>(() => storedJson(STORAGE_KEYS.viewed, [], isNumberArray));
   useEffect(() => {
@@ -588,6 +627,7 @@ function useShopState() {
     recentOrders,
     completeOrder,
     successOrder,
+    successPhone,
     setSuccessOrder,
     viewed,
     markViewed,
@@ -604,6 +644,7 @@ function useShopState() {
     myOrders,
     myOrdersState,
     loadMyOrders,
+    cancelOrder,
   };
 }
 

@@ -78,3 +78,13 @@
 - [ ] Real provider keys: no Resend key was available in this environment, so `backend/.env` keeps e-mail + WhatsApp unconfigured (console channel). Add `RESEND_API_KEY` + `SHOP_EMAIL_FROM` (and optionally `SHOP_WHATSAPP_WEBHOOK_URL`) in production
 - [x] `/commandes`: signed-out shoppers see a Se connecter CTA above the lookup form; signed-in with no orders sees the empty state + a "Suivre par numéro" link instead of the form
 - [ ] Rerun `bun run test:mysql` for the updated `test/account.mysql.test.js` (notification assertions + verification flow were written but not run end to end after the last interrupt)
+
+## Self-service cancellation + receipt tools + crash screen
+- [x] `shop/phone.js`: `normalisePhone` extracted (breaks the `shopRoutes` ↔ `notify` require cycle)
+- [x] `POST /api/shop/orders/:number/cancel`: row lock, holds released, `cancelled` event with actor note, customer message, 409/404/400 rules, rate limit
+- [x] `test/cancelOrder.test.js` (5 tests): guest cancel, account cancel + foreign order, non-pending 409, double/unknown 404, notification fan-out
+- [x] Receipt: **Annuler la commande** (inline confirm, no browser `confirm()` in the iframe) + **Imprimer le reçu**
+- [x] `context.cancelOrder` patches `myOrders` and the success receipt in place; `successPhone` keeps the guest phone for the fresh receipt
+- [x] `ErrorBoundary` + `.crash` screen (FR/AR, context-free), wrapped around `<App />` in `main.tsx`
+- [x] `@media print` in `pages.css`: only the receipt sheet prints (chrome, side cards, actions hidden)
+- [x] Verified live against local MySQL + API: order → cancel → stock back to 3, second cancel 409, wrong phone 404
