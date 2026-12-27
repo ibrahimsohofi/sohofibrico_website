@@ -163,4 +163,4 @@ node scripts/promo.js list | disable <code> | enable <code>
 
 ### Going online
 
-[`DEPLOYMENT.md`](DEPLOYMENT.md) is the launch runbook: managed MySQL, the API container (`backend/Dockerfile`), Netlify build variables, message providers, the first staff account and the post-launch smoke test. `.env.production.example` lists every storefront variable, and `bun run preflight` reports what is still missing before the shop can take real orders (legal identifiers, absolute API URL, secrets, message channels, staff alerts). Crawl files come from `SITE_URL=https://… bun run sitemap`.
+[`DEPLOYMENT.md`](DEPLOYMENT.md) is the launch runbook: managed MySQL, the API container (`backend/Dockerfile`), Netlify build variables, message providers, the first staff account and the post-launch smoke test. `production.env.example` lists every storefront variable, and `bun run preflight` reports what is still missing before the shop can take real orders (legal identifiers, absolute API URL, secrets, message channels, staff alerts). Crawl files come from `SITE_URL=https://… bun run sitemap`.

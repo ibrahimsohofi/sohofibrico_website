@@ -103,7 +103,7 @@ Done with headless Chromium (Playwright) against the dev server, 78 screenshots 
 ## Launch-readiness pass 2 (after the user's prioritised list)
 - [x] P0-01 images: API reports `settings.images_available` (from whether `SHOP_UPLOADS_DIR` exists; `SHOP_IMAGES_AVAILABLE` overrides). SPA calls `setImagesAvailable()` on every catalogue load so cards skip photo requests when the server has no folders; `VITE_SHOP_IMAGE_BASE` still wins. `/health` reports `uploads`; start-up warns which folder is missing.
 - [x] P0-03: expiry/confirm/STOCK_GONE verified live against MySQL (lapsed hold → units return, order stays pending, confirm re-locks or refuses).
-- [x] P0-04/05 config + legal: `bun run preflight` lists every remaining production value; `.env.production.example`; `VITE_SHOP_HOURS`/`VITE_SHOP_FOUNDED` parsed; legal pages render blanks until filled.
+- [x] P0-04/05 config + legal: `bun run preflight` lists every remaining production value; `production.env.example`; `VITE_SHOP_HOURS`/`VITE_SHOP_FOUNDED` parsed; legal pages render blanks until filled.
 - [x] Tech: versioned migrations (`shop_schema_migrations`) applied on start-up + by the seed; `test/migrations.test.js`.
 - [x] Tech: `.github/workflows/ci.yml` — storefront (tsc, biome, build), API unit tests, and the MySQL suites against a `mysql:8.4` service.
 - [ ] Still need the owner: MySQL host + API host + Netlify env, real legal identifiers, Resend/WhatsApp keys, staff alert destinations, uploads folder.

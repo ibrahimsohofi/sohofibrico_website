@@ -15,7 +15,7 @@ Before deploying anything, create the two production env files from the examples
 readiness check:
 
 ```bash
-cp .env.example .env.production                                    # storefront (Vite build-time)
+cp production.env.example .env.production                          # storefront (Vite build-time)
 cp backend/.env.example backend/.env.production                    # API
 # fill both in — see the checklists below
 bun run preflight -- --backend backend/.env.production --frontend .env.production
