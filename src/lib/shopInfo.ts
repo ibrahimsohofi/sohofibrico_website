@@ -1,46 +1,66 @@
 /**
  * Shop identity and contact details used by the Contact, About and legal pages.
  *
- * FILL THESE IN BEFORE LAUNCH. Any empty string is rendered as a visible
- * "à compléter / يُستكمل" blank, so missing legal identifiers are obvious on
- * the page instead of silently disappearing. Phone and e-mail can also be set
- * at build time with VITE_SHOP_PHONE / VITE_SHOP_EMAIL.
+ * Every value can be supplied at build time (Vite `VITE_SHOP_*` variables, see
+ * `.env.example`) so the same code deploys with the real company details without
+ * editing this file. A value left empty is rendered as a visible "à compléter /
+ * يُستكمل" blank, so missing legal identifiers are obvious on the page instead of
+ * silently disappearing.
  */
-export type OpeningHours = { days: { fr: string; ar: string }; time: string; closed?: boolean };
+export type OpeningHours = {
+  days: { fr: string; ar: string };
+  time: string;
+  closed?: boolean;
+};
 
 const env = import.meta.env;
 
+/** Environment value trimmed to a string, or the fallback when unset / blank. */
+const read = (key: string, fallback = "") => {
+  const value = (env as Record<string, unknown>)[key];
+  const text = typeof value === "string" ? value.trim() : "";
+  return text || fallback;
+};
+
+const brand = read("VITE_SHOP_BRAND", "SOHOFI BRICO");
+const cityFr = read("VITE_SHOP_CITY", "Casablanca");
+const cityAr = read("VITE_SHOP_CITY_AR", "الدار البيضاء");
+const address = read("VITE_SHOP_ADDRESS");
+
 export const SHOP = {
-  brand: "SOHOFI BRICO",
+  brand,
   /** Raison sociale, e.g. "SOHOFI BRICO SARL". */
-  legalName: "",
+  legalName: read("VITE_SHOP_LEGAL_NAME"),
   /** Forme juridique: SARL, SARL AU, SA, entreprise individuelle… */
-  legalForm: "",
+  legalForm: read("VITE_SHOP_LEGAL_FORM"),
   /** Capital social, e.g. "100 000 DH". */
-  capital: "",
+  capital: read("VITE_SHOP_CAPITAL"),
   /** Directeur de la publication (legal representative). */
-  director: "",
+  director: read("VITE_SHOP_DIRECTOR"),
   /** Street address of the shop / registered office. */
-  address: "",
-  city: { fr: "Casablanca", ar: "الدار البيضاء" },
+  address,
+  city: { fr: cityFr, ar: cityAr },
   country: { fr: "Maroc", ar: "المغرب" },
   /** Registre de commerce (RC) — number and court, e.g. "123456 — Casablanca". */
-  rc: "",
+  rc: read("VITE_SHOP_RC"),
   /** Identifiant commun de l'entreprise (ICE, 15 digits). */
-  ice: "",
+  ice: read("VITE_SHOP_ICE"),
   /** Identifiant fiscal (IF). */
-  taxId: "",
+  taxId: read("VITE_SHOP_TAX_ID"),
   /** Taxe professionnelle (ex-patente). */
-  patente: "",
+  patente: read("VITE_SHOP_PATENTE"),
   /** CNDP declaration / authorisation receipt number (law 09-08). */
-  cndp: "",
+  cndp: read("VITE_SHOP_CNDP"),
   /** Display format, e.g. "05 22 00 00 00". */
-  phone: (env.VITE_SHOP_PHONE as string | undefined) || "",
-  email: (env.VITE_SHOP_EMAIL as string | undefined) || "",
+  phone: read("VITE_SHOP_PHONE"),
+  email: read("VITE_SHOP_EMAIL"),
   /** Web host of the storefront (Netlify per netlify.toml). */
   host: "Netlify, Inc. — 512 2nd Street, Suite 200, San Francisco, CA 94107, USA — netlify.com",
   /** Google Maps search used by the click-to-load map on the Contact page. */
-  mapQuery: "SOHOFI BRICO, Casablanca, Maroc",
+  mapQuery: read(
+    "VITE_SHOP_MAP_QUERY",
+    [brand, address, cityFr, "Maroc"].filter(Boolean).join(", "),
+  ),
   /** Leave empty until the real schedule is known: the page shows a blank. */
   hours: [] as OpeningHours[],
   /** Year the shop opened (also used on the Home page). */

@@ -50,6 +50,8 @@ Copy `.env.example` to `.env` and set:
 - `VITE_SHOP_IMAGE_BASE` — origin serving product `/uploads` images; defaults to the API origin.
 - `VITE_SHOP_WHATSAPP` — shop's international phone digits, without `+`; leave blank to hide the WhatsApp link.
 
+Shop identity for the Contact, About and legal pages is read from `src/lib/shopInfo.ts`, which takes every value from `VITE_SHOP_*` variables so the real company details can be set per build without touching the code (the full list is in [`.env.example`](.env.example)): `VITE_SHOP_LEGAL_NAME`, `VITE_SHOP_LEGAL_FORM`, `VITE_SHOP_CAPITAL`, `VITE_SHOP_DIRECTOR`, `VITE_SHOP_ADDRESS`, `VITE_SHOP_CITY` / `VITE_SHOP_CITY_AR`, `VITE_SHOP_RC`, `VITE_SHOP_ICE`, `VITE_SHOP_TAX_ID`, `VITE_SHOP_PATENTE`, `VITE_SHOP_CNDP`, `VITE_SHOP_PHONE`, `VITE_SHOP_EMAIL` and `VITE_SHOP_MAP_QUERY` (defaults to brand, address, city). Leave a value empty and the page shows a visible **à compléter / يُستكمل** blank instead of silently hiding the field — so launch with a build that sets the real RC, ICE, IF, patente, CNDP, address and phone.
+
 ### Dedicated e-commerce API
 
 The storefront API is independent of the manager web UI and runs from `backend/` on port **5001** by default, separate from the product manager API on port 5000. Set its MySQL `DB_*` variables using `backend/.env.example`, then run:
