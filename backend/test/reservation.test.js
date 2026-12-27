@@ -92,6 +92,49 @@ test("malformed expected quote and non-object order bodies are rejected", () => 
     assert.equal(normaliseOrder({...validOrder([{product_id: 17, quantity: 1}]), expected_quote: {items: []}}, settings).field, "expected_quote");
 });
 
+test("signed-in orders take their identity from the account and carry its id", () => {
+    const settings = shopSettings({});
+    // The storefront does not have to resend contact details: the account supplies them.
+    const body = {...validOrder([{product_id: 17, quantity: 2}]), customer: {name: "", phone: "", email: ""}};
+    const parsed = normaliseOrder(body, settings, {id: 9, name: "Sara Test", email: " Sara@Example.MA ", phone: "+212 612 345 678"});
+
+    assert.equal(parsed.error, undefined);
+    assert.equal(parsed.value.customerId, 9);
+    assert.equal(parsed.value.name, "Sara Test");
+    assert.equal(parsed.value.phone, "0612345678");
+    assert.equal(parsed.value.email, "sara@example.ma");
+});
+
+test("an account without a phone on file still needs the delivery phone", () => {
+    const account = {id: 9, name: "Sara Test", email: "sara@example.ma", phone: null};
+    const withPhone = normaliseOrder(validOrder([{product_id: 17, quantity: 1}]), shopSettings({}), account);
+    assert.equal(withPhone.error, undefined);
+    assert.equal(withPhone.value.phone, "0612345678");
+
+    const withoutPhone = normaliseOrder(
+        {...validOrder([{product_id: 17, quantity: 1}]), customer: {name: "Sara Test", phone: ""}},
+        shopSettings({}),
+        account
+    );
+    assert.equal(withoutPhone.field, "phone");
+});
+
+test("guest orders stay unlinked and guests may still order without an e-mail", () => {
+    const guest = normaliseOrder({...validOrder([{product_id: 17, quantity: 1}]), customer: {name: "Guest Buyer", phone: "0612345678"}}, shopSettings({}));
+    assert.equal(guest.error, undefined);
+    assert.equal(guest.value.customerId, null);
+    assert.equal(guest.value.email, null);
+});
+
+test("the idempotency fingerprint distinguishes a guest order from an account order", () => {
+    const settings = shopSettings({});
+    const body = validOrder([{product_id: 17, quantity: 2}]);
+    const guest = normaliseOrder(body, settings);
+    const account = normaliseOrder(body, settings, {id: 4, name: "Test Customer", email: "test@example.ma", phone: "0612345678"});
+    assert.equal(account.error, undefined);
+    assert.notEqual(guest.value.requestHash, account.value.requestHash);
+});
+
 test("reservation TTL defaults to 15 minutes and is clamped to 1–120", () => {
     assert.equal(shopSettings({}).reservation_minutes, 15);
     assert.equal(shopSettings({SHOP_RESERVATION_MINUTES: "0"}).reservation_minutes, 1);

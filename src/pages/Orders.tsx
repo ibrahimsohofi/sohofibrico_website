@@ -1,11 +1,18 @@
-import { ArrowRight, Banknote, Check, ChevronRight, MessageCircle, Search, Store, Truck } from "lucide-react";
-import { type FormEvent, useMemo, useRef, useState } from "react";
+import { ArrowRight, Banknote, Check, ChevronRight, LogOut, MessageCircle, Package, RefreshCw, Search, Store, Truck } from "lucide-react";
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { CopyButton, Kicker, StatusTimeline } from "../components/Primitives";
 import { Barcode } from "../components/ProductVisual";
 import { useDocumentTitle, useShop } from "../lib/context";
 import { API, LIVE_ORDERING, type Order, formatDate, money, normalisePhone, whatsappUrl } from "../lib/shop";
+import type { Dict } from "../lib/i18n";
 
 const STATUS_KEYS = ["pending", "confirmed", "shipped", "delivered", "cancelled"] as const;
+/** Translated status label, falling back to the raw server value for unknown states. */
+const statusLabel = (order: Order, t: Dict) =>
+  STATUS_KEYS.includes(order.status as (typeof STATUS_KEYS)[number])
+    ? t[order.status as (typeof STATUS_KEYS)[number]]
+    : order.status;
+const itemCount = (order: Order) => order.items?.reduce((sum, item) => sum + item.quantity, 0) || 0;
 
 /** Stable numeric seed for the decorative barcode of an order number. */
 const seedOf = (text: string) => [...text].reduce((sum, ch, i) => sum + ch.charCodeAt(0) * (i + 1), 0);
@@ -13,11 +20,9 @@ const seedOf = (text: string) => [...text].reduce((sum, ch, i) => sum + ch.charC
 function Receipt({ order }: { order: Order }) {
   const { t, fill, lang } = useShop();
   const date = formatDate(order.created_at, lang);
-  const status = STATUS_KEYS.includes(order.status as (typeof STATUS_KEYS)[number])
-    ? t[order.status as (typeof STATUS_KEYS)[number]]
-    : order.status;
+  const status = statusLabel(order, t);
   const pickup = order.delivery?.method === "pickup";
-  const count = order.items?.reduce((sum, item) => sum + item.quantity, 0) || 0;
+  const count = itemCount(order);
 
   return (
     <div className="receipt-wrap">
@@ -94,9 +99,109 @@ function Receipt({ order }: { order: Order }) {
   );
 }
 
+/**
+ * The signed-in shopper's orders, read from `GET /api/shop/orders`. The newest
+ * order's receipt is shown under the list; picking another row swaps it.
+ */
+function AccountOrders() {
+  const { t, fill, lang, goCatalog, customer, myOrders, myOrdersState, loadMyOrders } = useShop();
+  const [selected, setSelected] = useState("");
+  // "" means "follow the newest order", so a refresh never leaves the list without a receipt.
+  const selectedOrder = myOrders.find((order) => order.order_number === selected) ?? myOrders[0] ?? null;
+
+  return (
+    <section className="account-orders" aria-labelledby="account-orders-title">
+      <div className="track-card">
+        <div className="track-card-band">
+          <span id="account-orders-title">{t.orders}</span>
+          <span>{myOrders.length ? fill(t.accountOrdersCount, { count: myOrders.length }) : "SB · CLIENT"}</span>
+        </div>
+        <div className="track-card-body">
+          {myOrdersState === "loading" && <p className="account-orders-state">{t.accountOrdersLoading}</p>}
+          {myOrdersState === "error" && (
+            <>
+              <p className="form-alert" role="alert">
+                {t.errNetwork}
+              </p>
+              <div className="track-actions">
+                <button type="button" className="btn btn-ghost" onClick={() => void loadMyOrders()}>
+                  <RefreshCw size={16} strokeWidth={2.2} />
+                  {t.accountOrdersRetry}
+                </button>
+              </div>
+            </>
+          )}
+          {myOrdersState !== "loading" && myOrdersState !== "error" && myOrders.length === 0 && (
+            <div className="account-orders-empty">
+              <b>
+                <Package size={18} strokeWidth={2.2} />
+                {t.accountOrdersEmpty}
+              </b>
+              <p>{t.accountOrdersEmptyHint}</p>
+              <button type="button" className="btn btn-primary" onClick={() => goCatalog()}>
+                {t.browse}
+                <ArrowRight size={17} className="flip-rtl" />
+              </button>
+            </div>
+          )}
+          {myOrders.length > 0 && (
+            <ul className="account-orders-list">
+              {myOrders.map((order) => {
+                const date = formatDate(order.created_at, lang);
+                const active = selectedOrder?.order_number === order.order_number;
+                return (
+                  <li key={order.order_number}>
+                    <button
+                      type="button"
+                      className={`account-order${active ? " is-active" : ""}`}
+                      aria-pressed={active}
+                      aria-label={fill(t.showReceipt, { number: order.order_number })}
+                      onClick={() => setSelected(order.order_number)}
+                    >
+                      <span className="account-order-main">
+                        <b>{order.order_number}</b>
+                        <small>
+                          {date}
+                          {date && " · "}
+                          {itemCount(order)} {t.items}
+                        </small>
+                      </span>
+                      <span className={`status-chip status-${order.status}`}>{statusLabel(order, t)}</span>
+                      <b className="account-order-total">
+                        {money(order.total)} {t.currency}
+                      </b>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      </div>
+      {selectedOrder && <Receipt order={selectedOrder} />}
+    </section>
+  );
+}
+
 export function OrdersPage() {
-  const { t, fill, nav, goCatalog, successOrder, setSuccessOrder, recentOrders, settings } = useShop();
-  useDocumentTitle(t.titleOrders);
+  const {
+    t,
+    fill,
+    nav,
+    goCatalog,
+    successOrder,
+    setSuccessOrder,
+    recentOrders,
+    settings,
+    customer,
+    logout,
+    loadMyOrders,
+  } = useShop();
+  useDocumentTitle(customer && !successOrder ? t.titleMyOrders : t.titleOrders);
+  // Signed-in shoppers get their account's orders; guests only have number + phone lookup.
+  useEffect(() => {
+    if (customer) void loadMyOrders();
+  }, [customer, loadMyOrders]);
   const [number, setNumber] = useState("");
   const [phone, setPhone] = useState("");
   const [prefilled, setPrefilled] = useState("");
@@ -159,8 +264,10 @@ export function OrdersPage() {
           <div className="page-head-row">
             <div className="page-head-copy">
               <Kicker tone="orange">{t.kickerOrders}</Kicker>
-              <h1 className="page-title">{successOrder ? t.orderSuccess : t.track}</h1>
-              <p className="page-lede">{successOrder ? t.orderThanks : t.trackHint}</p>
+              <h1 className="page-title">{successOrder ? t.orderSuccess : customer ? t.orders : t.track}</h1>
+              <p className="page-lede">
+                {successOrder ? t.orderThanks : customer ? t.accountOrdersLede : t.trackHint}
+              </p>
             </div>
           </div>
         </div>
@@ -192,6 +299,7 @@ export function OrdersPage() {
             </div>
           ) : (
             <>
+              {customer && <AccountOrders />}
               <form className="track-card" onSubmit={submit} noValidate>
                 <div className="track-card-band">
                   <span>{t.track}</span>
@@ -273,26 +381,49 @@ export function OrdersPage() {
         </div>
 
         <aside className="orders-side">
-          <div className="side-card">
-            <h2>{t.latest}</h2>
-            {recentOrders.length ? (
-              <>
-                <p>{t.recentOrdersHint}</p>
-                <ul className="recent-orders">
-                  {recentOrders.map((n) => (
-                    <li key={n}>
-                      <button type="button" onClick={() => prefill(n)}>
-                        <span>{n}</span>
-                        <ArrowRight size={15} />
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </>
-            ) : (
-              <p className="side-empty">{t.noOrders}</p>
-            )}
-          </div>
+          {customer ? (
+            <div className="side-card account-card">
+              <h2>{t.myAccount}</h2>
+              <p className="account-card-hello">{fill(t.accountGreeting, { name: customer.name })}</p>
+              <dl className="auth-facts">
+                <div>
+                  <dt>{t.authEmail}</dt>
+                  <dd dir="ltr">{customer.email}</dd>
+                </div>
+                {customer.phone && (
+                  <div>
+                    <dt>{t.phone}</dt>
+                    <dd dir="ltr">{customer.phone}</dd>
+                  </div>
+                )}
+              </dl>
+              <button type="button" className="btn btn-ghost btn-block" onClick={() => void logout()}>
+                <LogOut size={17} strokeWidth={2.2} />
+                {t.signOut}
+              </button>
+            </div>
+          ) : (
+            <div className="side-card">
+              <h2>{t.latest}</h2>
+              {recentOrders.length ? (
+                <>
+                  <p>{t.recentOrdersHint}</p>
+                  <ul className="recent-orders">
+                    {recentOrders.map((n) => (
+                      <li key={n}>
+                        <button type="button" onClick={() => prefill(n)}>
+                          <span>{n}</span>
+                          <ArrowRight size={15} />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              ) : (
+                <p className="side-empty">{t.noOrders}</p>
+              )}
+            </div>
+          )}
           <div className="side-card side-help">
             <h2>{t.kickerDelivery}</h2>
             <ul>

@@ -243,7 +243,12 @@ export const PAGE_PATHS = {
 } as const;
 export type InfoView = keyof typeof PAGE_PATHS;
 /** Customer account pages, also one fixed French slug each. */
-export const AUTH_PATHS = { login: "/connexion", signup: "/inscription" } as const;
+export const AUTH_PATHS = {
+  login: "/connexion",
+  signup: "/inscription",
+  forgot: "/mot-de-passe-oublie",
+  reset: "/reinitialiser-mot-de-passe",
+} as const;
 export type AuthView = keyof typeof AUTH_PATHS;
 export type View = "home" | "catalog" | "product" | "orders" | AuthView | InfoView | "notFound";
 const INFO_BY_PATH = new Map<string, InfoView>(

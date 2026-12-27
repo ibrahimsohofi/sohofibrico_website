@@ -42,6 +42,7 @@ DB_NAME="${DB_NAME:-products_manager}"
 DB_USER="${DB_USER:-sohofi_shop}"
 DB_PASSWORD="${DB_PASSWORD:-}"
 TEST_DB="sohofi_checkout_test"
+ACCOUNT_TEST_DB="sohofi_account_test"
 
 export LD_LIBRARY_PATH="$LIB_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 mysql_root() { "$BASE_DIR/bin/mysql" --no-defaults --protocol=socket --socket="$SOCKET" -uroot "$@"; }
@@ -75,9 +76,12 @@ install() {
     [[ -e "$LIB_DIR/libaio.so.1" ]] || ln -sf libaio.so.1t64 "$LIB_DIR/libaio.so.1"
   fi
   if ! has_lib libnuma.so.1; then
+    # libnuma1 ships in the `numactl` source package; apt-get download needs an apt index, so fall
+    # back to fetching the .deb straight from the Ubuntu pool.
     (cd "$HOME_DIR" && rm -f libnuma*.deb && apt-get download "libnuma1:$DEB_ARCH" >/dev/null 2>&1) \
       && dpkg -x "$HOME_DIR"/libnuma1_*.deb "$HOME_DIR/numa" \
-      && find "$HOME_DIR/numa" -name 'libnuma.so*' -exec cp -P {} "$LIB_DIR/" \;
+      && find "$HOME_DIR/numa" -name 'libnuma.so*' -exec cp -P {} "$LIB_DIR/" \; \
+      || fetch_deb_lib "$UBUNTU_POOL/main/n/numactl/libnuma1_2.0.18-1ubuntu0.24.04.1_${DEB_ARCH}.deb"
   fi
   # ncurses 5 is only needed by the interactive `mysql` client.
   if ! has_lib libncurses.so.5; then
@@ -110,6 +114,10 @@ innodb_redo_log_capacity=64M
 max_connections=60
 performance_schema=OFF
 skip-name-resolve
+# No replication on a dev server: skipping the binary log keeps it light and lets the
+# app account create triggers (the rollback scenario in shopRoutes.mysql.test.js).
+skip-log-bin
+log_bin_trust_function_creators=1
 CNF
 }
 
@@ -136,15 +144,17 @@ start() {
   mysql_root <<SQL
 CREATE DATABASE IF NOT EXISTS \`$DB_NAME\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 CREATE DATABASE IF NOT EXISTS \`$TEST_DB\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE DATABASE IF NOT EXISTS \`$ACCOUNT_TEST_DB\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 CREATE USER IF NOT EXISTS '$DB_USER'@'127.0.0.1' IDENTIFIED BY '$pw';
 CREATE USER IF NOT EXISTS '$DB_USER'@'localhost' IDENTIFIED BY '$pw';
 ALTER USER '$DB_USER'@'127.0.0.1' IDENTIFIED BY '$pw';
 ALTER USER '$DB_USER'@'localhost' IDENTIFIED BY '$pw';
 GRANT ALL PRIVILEGES ON \`$DB_NAME\`.* TO '$DB_USER'@'127.0.0.1', '$DB_USER'@'localhost';
 GRANT ALL PRIVILEGES ON \`$TEST_DB\`.* TO '$DB_USER'@'127.0.0.1', '$DB_USER'@'localhost';
+GRANT ALL PRIVILEGES ON \`$ACCOUNT_TEST_DB\`.* TO '$DB_USER'@'127.0.0.1', '$DB_USER'@'localhost';
 FLUSH PRIVILEGES;
 SQL
-  echo "Databases \`$DB_NAME\` + \`$TEST_DB\` ready for '$DB_USER'."
+  echo "Databases \`$DB_NAME\` + \`$TEST_DB\` + \`$ACCOUNT_TEST_DB\` ready for '$DB_USER'."
 }
 
 stop() {

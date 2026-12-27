@@ -6,6 +6,7 @@ import { Toasts } from "./components/Toasts";
 import { useShop } from "./lib/context";
 import { AboutPage } from "./pages/About";
 import { LoginPage, SignupPage } from "./pages/Auth";
+import { ForgotPasswordPage, ResetPasswordPage } from "./pages/PasswordReset";
 import { CatalogPage } from "./pages/Catalog";
 import { ContactPage } from "./pages/Contact";
 import { FaqPage } from "./pages/Faq";
@@ -37,6 +38,8 @@ export default function App() {
           {view === "orders" && <OrdersPage />}
           {view === "login" && <LoginPage />}
           {view === "signup" && <SignupPage />}
+          {view === "forgot" && <ForgotPasswordPage />}
+          {view === "reset" && <ResetPasswordPage />}
           {view === "faq" && <FaqPage />}
           {view === "contact" && <ContactPage />}
           {view === "about" && <AboutPage />}

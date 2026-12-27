@@ -5,6 +5,7 @@ import { Kicker } from "../components/Primitives";
 import { Barcode } from "../components/ProductVisual";
 import { SearchBox } from "../components/SearchBox";
 import { useDocumentTitle, useShop } from "../lib/context";
+import { isAuthView } from "../lib/shop";
 
 const QUICK: LinkView[] = ["orders", "faq", "contact", "returns"];
 
@@ -27,18 +28,15 @@ export function NotFoundPage() {
     return () => tag.remove();
   }, []);
 
-  const quickLabel = (view: LinkView) =>
-    view === "orders"
-      ? t.orders
-      : view === "home"
-        ? t.home
-        : view === "catalog"
-          ? t.catalogue
-          : view === "login"
-            ? t.loginNav
-            : view === "signup"
-              ? t.signupNav
-              : meta[view].title;
+  const quickLabel = (view: LinkView) => {
+    if (isAuthView(view)) {
+      return { login: t.loginNav, signup: t.signupNav, forgot: t.forgotLink, reset: t.resetNewPassword }[view];
+    }
+    if (view === "orders") return t.orders;
+    if (view === "home") return t.home;
+    if (view === "catalog") return t.catalogue;
+    return meta[view].title;
+  };
 
   return (
     <section className="info-page nf-page">

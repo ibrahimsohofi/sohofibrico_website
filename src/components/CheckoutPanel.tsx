@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowRight, Check, Store, Truck, X } from "lucide-react";
+import { AlertTriangle, ArrowRight, Check, Store, Truck, UserRound, X } from "lucide-react";
 import { type FormEvent, useRef, useState } from "react";
 import { type CheckoutSession, useShop } from "../lib/context";
 import {
@@ -47,6 +47,8 @@ function CheckoutForm({ session }: { session: CheckoutSession }) {
     productName,
     setCartOpen,
     customer,
+    authToken,
+    expireSession,
   } = useShop();
   const [method, setMethod] = useState<Method>("delivery");
   // A signed-in shopper arrives with their contact details already filled in.
@@ -56,6 +58,9 @@ function CheckoutForm({ session }: { session: CheckoutSession }) {
     email: customer?.email || "",
     phone: customer?.phone || "",
   }));
+  /** Signed in: the account's name and e-mail are authoritative; only a missing phone is asked for. */
+  const accountPhone = customer?.phone || "";
+  const needsPhone = Boolean(customer) && !accountPhone;
   const [showErrors, setShowErrors] = useState(false);
   const [busy, setBusy] = useState(false);
   const [orderError, setOrderError] = useState(session.error);
@@ -75,9 +80,14 @@ function CheckoutForm({ session }: { session: CheckoutSession }) {
   const itemCount = cart.reduce((sum, line) => sum + line.quantity, 0);
 
   const errors: FieldErrors = {};
-  if (fields.name.trim().length < 2) errors.name = t.nameRequired;
-  if (!normalisePhone(fields.phone)) errors.phone = t.invalidPhone;
-  if (fields.email.trim() && !isEmail(fields.email.trim())) errors.email = t.invalidEmail;
+  if (customer) {
+    // The account carries the name and e-mail; a phone on file covers the phone field too.
+    if (needsPhone && !normalisePhone(fields.phone)) errors.phone = t.invalidPhone;
+  } else {
+    if (fields.name.trim().length < 2) errors.name = t.nameRequired;
+    if (!normalisePhone(fields.phone)) errors.phone = t.invalidPhone;
+    if (fields.email.trim() && !isEmail(fields.email.trim())) errors.email = t.invalidEmail;
+  }
   if (method === "delivery") {
     if (fields.city.trim().length < 2) errors.city = t.cityRequired;
     if (fields.address.trim().length < 5) errors.address = t.addressTooShort;
@@ -135,10 +145,12 @@ function CheckoutForm({ session }: { session: CheckoutSession }) {
     const payload = {
       idempotency_key: "",
       language: lang,
+      // The API re-derives the identity from the bearer token; these are the same values
+      // (or the phone typed in when the account has none on file).
       customer: {
-        name: fields.name.trim(),
-        phone: normalisePhone(fields.phone) || fields.phone.trim(),
-        email: fields.email.trim(),
+        name: customer ? customer.name : fields.name.trim(),
+        phone: customer ? normalisePhone(accountPhone) || normalisePhone(fields.phone) || fields.phone.trim() : normalisePhone(fields.phone) || fields.phone.trim(),
+        email: customer ? customer.email : fields.email.trim(),
       },
       delivery: {
         method,
@@ -184,10 +196,19 @@ function CheckoutForm({ session }: { session: CheckoutSession }) {
       payload.idempotency_key = attempt.key;
       const res = await fetch(`${API}/api/shop/orders`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
         body: JSON.stringify(payload),
       });
       const data = await res.json().catch(() => ({}));
+      if (res.status === 401 && data.code === "SESSION_EXPIRED") {
+        // Signed out elsewhere or password reset: drop the session, keep the form so a retry works as guest.
+        expireSession();
+        setOrderError(t.authSessionExpired);
+        return;
+      }
       if (res.status === 409 && data.code === "QUOTE_CHANGED" && data.quote?.items) {
         const quote = data.quote as ServerQuote;
         const quoted = new Map(quote.items.map((item) => [Number(item.product_id), item]));
@@ -268,23 +289,54 @@ function CheckoutForm({ session }: { session: CheckoutSession }) {
             <span>01</span>
             {t.customer}
           </legend>
-          {field("name", `${t.fullName} *`, <input {...inputProps("name")} autoComplete="name" data-autofocus />)}
-          <div className="field-row">
-            {field(
-              "phone",
-              `${t.phone} *`,
-              <input
-                {...inputProps("phone")}
-                type="tel"
-                inputMode="tel"
-                autoComplete="tel"
-                placeholder={t.phonePlaceholder}
-                dir="ltr"
-              />,
-              t.phoneHelp,
-            )}
-            {field("email", t.email, <input {...inputProps("email")} type="email" autoComplete="email" dir="ltr" />)}
-          </div>
+          {customer ? (
+            <>
+              <div className="co-account">
+                <span className="co-account-icon">
+                  <UserRound size={18} strokeWidth={2.2} />
+                </span>
+                <div className="co-account-text">
+                  <b>{customer.name}</b>
+                  <small dir="ltr">{customer.email}</small>
+                  <small className="co-account-hint">{t.coAccountHint}</small>
+                </div>
+              </div>
+              {needsPhone &&
+                field(
+                  "phone",
+                  `${t.phone} *`,
+                  <input
+                    {...inputProps("phone")}
+                    type="tel"
+                    inputMode="tel"
+                    autoComplete="tel"
+                    placeholder={t.phonePlaceholder}
+                    dir="ltr"
+                  />,
+                  t.phoneHelp,
+                )}
+            </>
+          ) : (
+            <>
+              {field("name", `${t.fullName} *`, <input {...inputProps("name")} autoComplete="name" data-autofocus />)}
+              <div className="field-row">
+                {field(
+                  "phone",
+                  `${t.phone} *`,
+                  <input
+                    {...inputProps("phone")}
+                    type="tel"
+                    inputMode="tel"
+                    autoComplete="tel"
+                    placeholder={t.phonePlaceholder}
+                    dir="ltr"
+                  />,
+                  t.phoneHelp,
+                )}
+                {field("email", t.email, <input {...inputProps("email")} type="email" autoComplete="email" dir="ltr" />)}
+              </div>
+            </>
+          )}
         </fieldset>
 
         <fieldset className="co-step">

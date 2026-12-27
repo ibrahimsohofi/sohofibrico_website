@@ -40,8 +40,15 @@ app.use("/uploads", (_req, res) => {
   res.status(404).type("text/plain").send("Not found");
 });
 
+const dbHost = process.env.DB_HOST || "127.0.0.1";
+// MySQL 8.4 authenticates with caching_sha2_password. Against a loopback server the driver may
+// fetch the RSA public key to finish the handshake; over a network that fetch is unsafe, so any
+// other host must use TLS (DB_TLS=1) instead.
+const dbTls = process.env.DB_TLS === "1";
+const loopbackHost = ["127.0.0.1", "localhost", "::1"].includes(dbHost);
+
 const pool = mysql.createPool({
-  host: process.env.DB_HOST || "127.0.0.1",
+  host: dbHost,
   user: process.env.DB_USER || "root",
   password: process.env.DB_PASSWORD || "",
   database: process.env.DB_NAME || "products_manager",
@@ -52,6 +59,7 @@ const pool = mysql.createPool({
   timezone: "Z",
   decimalNumbers: true,
   charset: "utf8mb4",
+  ...(dbTls ? {ssl: {rejectUnauthorized: true}} : {allowPublicKeyRetrieval: loopbackHost}),
 });
 
 registerShopRoutes(app, () => pool);

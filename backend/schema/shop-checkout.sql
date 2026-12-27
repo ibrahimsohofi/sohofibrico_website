@@ -3,7 +3,8 @@
 -- (the default is `products_manager`).
 --
 -- This file creates only the tables owned by the storefront API: the three checkout
--- tables and `shop_customers` for customer accounts.
+-- tables, `shop_customers` for customer accounts, and `shop_password_resets` for
+-- password-reset links.
 -- Core `products`, `categories`, and `sales` tables are owned by Products Manager
 -- and are defined in the existing databases/products_manager.sql schema.
 -- Order item and reservation product_id values intentionally have no foreign key
@@ -19,6 +20,8 @@ CREATE TABLE IF NOT EXISTS shop_orders (
     customer_name VARCHAR(160) NOT NULL,
     customer_phone VARCHAR(20) NOT NULL,
     customer_email VARCHAR(160) NULL,
+    -- Set when the order was placed while signed in (GET /api/shop/orders lists by this).
+    customer_id INT NULL,
     delivery_method ENUM('delivery','pickup') NOT NULL DEFAULT 'delivery',
     city VARCHAR(120) NULL,
     address TEXT NULL,
@@ -34,7 +37,8 @@ CREATE TABLE IF NOT EXISTS shop_orders (
     INDEX idx_shop_orders_status (status),
     INDEX idx_shop_orders_phone (customer_phone),
     INDEX idx_shop_orders_created (created_at),
-    INDEX idx_shop_orders_expiry (status, reservation_expires_at)
+    INDEX idx_shop_orders_expiry (status, reservation_expires_at),
+    INDEX idx_shop_orders_customer (customer_id, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS shop_order_items (
@@ -80,4 +84,20 @@ CREATE TABLE IF NOT EXISTS shop_customers (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     UNIQUE KEY uq_shop_customers_email (email)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- One row per issued reset link. Only the SHA-256 hash of the token is stored; a link is
+-- usable while `used_at` is NULL and `expires_at` (UTC) is in the future. Issuing a new link
+-- or completing a reset closes every outstanding row for the account.
+CREATE TABLE IF NOT EXISTS shop_password_resets (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    customer_id INT NOT NULL,
+    token_hash CHAR(64) NOT NULL,
+    expires_at DATETIME NOT NULL,
+    used_at DATETIME NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_shop_password_resets_token (token_hash),
+    INDEX idx_shop_password_resets_customer (customer_id, used_at, expires_at),
+    CONSTRAINT fk_shop_password_resets_customer
+        FOREIGN KEY (customer_id) REFERENCES shop_customers(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

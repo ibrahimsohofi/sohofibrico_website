@@ -7,8 +7,10 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
+    "seed": "node scripts/seed-dev.js",
+    "seed:force": "node scripts/seed-dev.js --force",
     "test": "node --test",
-    "test:mysql": "node -e \"if (!process.env.SHOP_TEST_MYSQL_URL) { console.error('Set SHOP_TEST_MYSQL_URL to the dedicated sohofi_checkout_test schema'); process.exit(1); }\" && node --test test/shopRoutes.mysql.test.js"
+    "test:mysql": "node -e \"if (!process.env.SHOP_TEST_MYSQL_URL || !process.env.SHOP_ACCOUNT_TEST_MYSQL_URL) { console.error('Set SHOP_TEST_MYSQL_URL (sohofi_checkout_test schema) and SHOP_ACCOUNT_TEST_MYSQL_URL (sohofi_account_test schema)'); process.exit(1); }\" && node --test --test-concurrency=1 test/shopRoutes.mysql.test.js test/account.mysql.test.js"
   },
   "dependencies": {
     "cors": "^2.8.5",

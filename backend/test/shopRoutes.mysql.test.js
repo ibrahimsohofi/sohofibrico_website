@@ -63,7 +63,9 @@ test("MySQL checkout integration: quote validation, idempotency, reservations, l
         waitForConnections: true,
         connectionLimit: 10,
         decimalNumbers: true,
-        timezone: "Z"
+        timezone: "Z",
+        // Loopback test server: allow the caching_sha2_password key exchange (see server.js).
+        allowPublicKeyRetrieval: true
     });
     let server;
 

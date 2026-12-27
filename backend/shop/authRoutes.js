@@ -1,15 +1,25 @@
-// Customer accounts for the storefront: sign-up, sign-in, session check and sign-out.
+// Customer accounts for the storefront: sign-up, sign-in, session check, sign-out,
+// and the password-reset link flow.
 //
 //   POST /api/shop/auth/signup  {name, email, phone?, password}  -> { success, token, user }
 //   POST /api/shop/auth/login   {email, password}                -> { success, token, user }
 //   GET  /api/shop/auth/me      Authorization: Bearer <token>    -> { success, user }
 //   POST /api/shop/auth/logout  Authorization: Bearer <token>    -> { success }
+//   POST /api/shop/auth/forgot  {email}                          -> { success, delivery }
+//   POST /api/shop/auth/reset   {token, password}                -> { success }
 //
 // Passwords are scrypt hashes and bearer tokens are HMAC-SHA256 strings (see authCore.js).
-// Tokens carry the account's `token_version`; signing out bumps it, which revokes every
-// token issued for that account before the sign-out (the client also drops its own copy).
+// Tokens carry the account's `token_version`; signing out or resetting the password bumps it,
+// which revokes every token issued before that point.
+//
+// Reset links are single-use, expire after SHOP_RESET_TTL_MINUTES (default 30) and are stored
+// as SHA-256 hashes. They are delivered through SHOP_RESET_WEBHOOK_URL (any gateway that turns
+// a JSON payload into an e-mail, SMS or WhatsApp message); without it the link is written to
+// the server log so local development still works.
+//
 // Requires SHOP_AUTH_SECRET (32+ characters); without it every route answers 503 so the
 // storefront can fall back to static browsing.
+const {randomBytes, createHash} = require("node:crypto");
 const {
     hashPassword,
     verifyPassword,
@@ -22,15 +32,21 @@ const {
     PASSWORD_MIN,
     PASSWORD_MAX
 } = require("./authCore");
+const {SECRET_MIN, EMAIL_MAX, normaliseEmail, authSecret, customerFromToken} = require("./customerAuth");
 const {normalisePhone} = require("./shopRoutes");
 
 const TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60;
 const SIGNUP_RATE_LIMIT = {windowMs: 10 * 60 * 1000, max: 7};
 const LOGIN_RATE_LIMIT = {windowMs: 10 * 60 * 1000, max: 10};
+const FORGOT_IP_RATE_LIMIT = {windowMs: 10 * 60 * 1000, max: 10};
+const FORGOT_EMAIL_RATE_LIMIT = {windowMs: 15 * 60 * 1000, max: 3};
+const RESET_RATE_LIMIT = {windowMs: 15 * 60 * 1000, max: 10};
 const NAME_MAX = 160;
-const EMAIL_MAX = 190;
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const SECRET_MIN = 32;
+const RESET_TOKEN_MAX = 200;
+const RESET_TTL_DEFAULT_MINUTES = 30;
+const RESET_TTL_MIN_MINUTES = 5;
+const RESET_TTL_MAX_MINUTES = 180;
+const RESET_PATH = "/reinitialiser-mot-de-passe";
 
 const PASSWORD_MESSAGES = {
     PASSWORD_REQUIRED: "Mot de passe requis",
@@ -52,18 +68,25 @@ const ensureAuthTables = async (pool) => {
         UNIQUE KEY uq_shop_customers_email (email)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
+    await pool.execute(`
+      CREATE TABLE IF NOT EXISTS shop_password_resets (
+        id BIGINT AUTO_INCREMENT PRIMARY KEY,
+        customer_id INT NOT NULL,
+        token_hash CHAR(64) NOT NULL,
+        expires_at DATETIME NOT NULL,
+        used_at DATETIME NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_shop_password_resets_token (token_hash),
+        INDEX idx_shop_password_resets_customer (customer_id, used_at, expires_at),
+        CONSTRAINT fk_shop_password_resets_customer FOREIGN KEY (customer_id)
+          REFERENCES shop_customers(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
 };
 
 const clean = (value, max) => {
     const text = String(value ?? "").trim().replace(/\s+/g, " ");
     return text ? text.slice(0, max) : "";
-};
-
-/** Lower-case, trimmed address that passed the basic shape check, otherwise null. */
-const normaliseEmail = (value) => {
-    const text = String(value ?? "").trim().toLowerCase();
-    if (!text || text.length > EMAIL_MAX || !EMAIL_PATTERN.test(text)) return null;
-    return text;
 };
 
 /** Public shape of a customer row: never includes the password hash or token version. */
@@ -114,22 +137,74 @@ const issueToken = (customer, secret) =>
         TOKEN_TTL_SECONDS
     );
 
+/** Lifetime of a reset link, clamped so a link is never trivially short or effectively permanent. */
+const resetTtlMinutes = (env = process.env) => {
+    const raw = Math.trunc(Number(env.SHOP_RESET_TTL_MINUTES));
+    if (!Number.isFinite(raw) || raw <= 0) return RESET_TTL_DEFAULT_MINUTES;
+    return Math.min(RESET_TTL_MAX_MINUTES, Math.max(RESET_TTL_MIN_MINUTES, raw));
+};
+
+/** Only the hash of a reset token is stored, so a database read never yields a usable link. */
+const hashResetToken = (token) => createHash("sha256").update(String(token)).digest("hex");
+
+const resetLinkFor = (token, env = process.env) => {
+    const origin = String(env.SHOP_STOREFRONT_URL || "http://localhost:5176").replace(/\/+$/, "");
+    return `${origin}${RESET_PATH}?token=${encodeURIComponent(token)}`;
+};
+
+/** Which channel reset links go out through: a configured webhook, or the server log in dev. */
+const resetDeliveryChannel = (env = process.env) =>
+    String(env.SHOP_RESET_WEBHOOK_URL || "").trim() ? "webhook" : "console";
+
+/**
+ * Hand a reset link to the configured gateway. Returns the channel that actually took it:
+ * "webhook" when the gateway accepted the payload, "console" when the link only reached the
+ * server log (development, or a gateway that did not answer 2xx).
+ */
+const deliverResetLink = async ({to, link, expiresMinutes}, env = process.env) => {
+    const webhook = String(env.SHOP_RESET_WEBHOOK_URL || "").trim();
+    if (webhook) {
+        try {
+            const response = await fetch(webhook, {
+                method: "POST",
+                headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({
+                    kind: "password_reset",
+                    to,
+                    link,
+                    expires_minutes: expiresMinutes,
+                    site: "SOHOFIBRICO"
+                })
+            });
+            if (response.ok) return "webhook";
+            console.error(`Reset webhook answered ${response.status}; logging the link instead`);
+        } catch (error) {
+            console.error("Reset webhook failed:", error.message);
+        }
+    }
+    console.log(`[password reset] ${to}: ${link} (valid ${expiresMinutes} minute(s))`);
+    return "console";
+};
+
 /**
  * @param {import("express").Express} app
  * @param {() => import("mysql2/promise").Pool} getPool
- * @param {{ secret?: string }} [options] token signing secret, defaults to SHOP_AUTH_SECRET
+ * @param {{ secret?: string, env?: NodeJS.ProcessEnv }} [options] overrides for tests
  */
 const registerAuthRoutes = (app, getPool, options = {}) => {
     const allowSignup = createRateLimiter(SIGNUP_RATE_LIMIT);
     const allowLogin = createRateLimiter(LOGIN_RATE_LIMIT);
+    const allowForgotIp = createRateLimiter(FORGOT_IP_RATE_LIMIT);
+    const allowForgotEmail = createRateLimiter(FORGOT_EMAIL_RATE_LIMIT);
+    const allowReset = createRateLimiter(RESET_RATE_LIMIT);
 
-    const secretOf = () => String(options.secret ?? process.env.SHOP_AUTH_SECRET ?? "").trim();
-    const usableSecret = () => {
-        const secret = secretOf();
-        return secret.length >= SECRET_MIN ? secret : null;
-    };
+    const env = () => options.env ?? process.env;
+    const usableSecret = () =>
+        options.secret ? (options.secret.length >= SECRET_MIN ? options.secret : null) : authSecret(env());
     const disabled = (res) => res.status(503).json({success: false, error: "Comptes clients indisponibles"});
     const limited = (res) => res.status(429).json({success: false, error: "Trop de tentatives, réessayez plus tard"});
+    const invalidLink = (res) =>
+        res.status(400).json({success: false, error: "Lien invalide ou expiré", field: "token"});
 
     app.post("/api/shop/auth/signup", async (req, res) => {
         const secret = usableSecret();
@@ -202,20 +277,113 @@ const registerAuthRoutes = (app, getPool, options = {}) => {
         }
     });
 
+    app.post("/api/shop/auth/forgot", async (req, res) => {
+        if (!usableSecret()) return disabled(res);
+        const email = normaliseEmail(req.body?.email);
+        if (!email) return res.status(400).json({success: false, error: "E-mail invalide", field: "email"});
+        if (!allowForgotIp(req.ip || "unknown") || !allowForgotEmail(email)) return limited(res);
+        const runtime = env();
+        const delivery = resetDeliveryChannel(runtime);
+        try {
+            const [rows] = await getPool().execute("SELECT * FROM shop_customers WHERE email = ? LIMIT 1", [email]);
+            const row = rows[0];
+            // Unknown addresses get the same answer as known ones: the response never reveals
+            // whether an account exists, nor on which channel the link went out.
+            if (row) {
+                const ttl = resetTtlMinutes(runtime);
+                const token = randomBytes(32).toString("base64url");
+                const expiresAt = new Date(Date.now() + ttl * 60 * 1000).toISOString().slice(0, 19).replace("T", " ");
+                const pool = getPool();
+                // Only the newest link stays usable: previous outstanding ones are closed.
+                await pool.execute(
+                    "UPDATE shop_password_resets SET used_at = UTC_TIMESTAMP() WHERE customer_id = ? AND used_at IS NULL",
+                    [row.id]
+                );
+                await pool.execute(
+                    "INSERT INTO shop_password_resets (customer_id, token_hash, expires_at) VALUES (?, ?, ?)",
+                    [row.id, hashResetToken(token), expiresAt]
+                );
+                await deliverResetLink({to: row.email, link: resetLinkFor(token, runtime), expiresMinutes: ttl}, runtime);
+            }
+            res.json({success: true, delivery});
+        } catch (error) {
+            console.error("Shop password reset request error:", error);
+            res.status(500).json({success: false, error: "Demande momentanément indisponible"});
+        }
+    });
+
+    app.post("/api/shop/auth/reset", async (req, res) => {
+        if (!usableSecret()) return disabled(res);
+        if (!allowReset(req.ip || "unknown")) return limited(res);
+        const token = typeof req.body?.token === "string" ? req.body.token.trim() : "";
+        if (!token || token.length > RESET_TOKEN_MAX) return invalidLink(res);
+        const problem = passwordProblem(req.body?.password);
+        if (problem) return res.status(400).json({success: false, error: PASSWORD_MESSAGES[problem], field: "password"});
+
+        let passwordHash;
+        try {
+            // Hash before touching the database so scrypt never runs inside the transaction.
+            passwordHash = await hashPassword(req.body.password);
+        } catch (error) {
+            console.error("Shop password hash error:", error);
+            return res.status(500).json({success: false, error: "Mot de passe non enregistré"});
+        }
+
+        const pool = getPool();
+        let connection;
+        try {
+            connection = await pool.getConnection();
+            await connection.beginTransaction();
+            const [resetRows] = await connection.execute(
+                `SELECT id, customer_id FROM shop_password_resets
+                 WHERE token_hash = ? AND used_at IS NULL AND expires_at > UTC_TIMESTAMP()
+                 LIMIT 1 FOR UPDATE`,
+                [hashResetToken(token)]
+            );
+            if (resetRows.length === 0) {
+                await connection.rollback();
+                return invalidLink(res);
+            }
+            const customerId = Number(resetRows[0].customer_id);
+            const [customerRows] = await connection.execute(
+                "SELECT id FROM shop_customers WHERE id = ? LIMIT 1 FOR UPDATE",
+                [customerId]
+            );
+            if (customerRows.length === 0) {
+                await connection.rollback();
+                return invalidLink(res);
+            }
+            // Consume every outstanding link for this account, then store the new password and
+            // bump token_version so sessions opened with the old password stop working.
+            await connection.execute(
+                "UPDATE shop_password_resets SET used_at = UTC_TIMESTAMP() WHERE customer_id = ? AND used_at IS NULL",
+                [customerId]
+            );
+            await connection.execute(
+                "UPDATE shop_customers SET password_hash = ?, token_version = token_version + 1 WHERE id = ?",
+                [passwordHash, customerId]
+            );
+            await connection.commit();
+            res.json({success: true});
+        } catch (error) {
+            if (connection) {
+                try { await connection.rollback(); } catch { /* already rolled back */ }
+            }
+            console.error("Shop password reset error:", error);
+            res.status(500).json({success: false, error: "Mot de passe non enregistré"});
+        } finally {
+            if (connection) connection.release();
+        }
+    });
+
     app.get("/api/shop/auth/me", async (req, res) => {
         const secret = usableSecret();
         if (!secret) return disabled(res);
-        const claims = verifyToken(bearerToken(req), secret, "customer");
-        const customerId = Number(claims?.sub);
-        if (!claims || !Number.isSafeInteger(customerId) || customerId <= 0) {
-            return res.status(401).json({success: false, error: "Session expirée, reconnectez-vous"});
-        }
+        const token = bearerToken(req);
+        if (!token) return res.status(401).json({success: false, error: "Session expirée, reconnectez-vous"});
         try {
-            const [rows] = await getPool().execute("SELECT * FROM shop_customers WHERE id = ? LIMIT 1", [customerId]);
-            const row = rows[0];
-            if (!row || Number(row.token_version) !== Number(claims.ver)) {
-                return res.status(401).json({success: false, error: "Session expirée, reconnectez-vous"});
-            }
+            const row = await customerFromToken(getPool(), token, secret);
+            if (!row) return res.status(401).json({success: false, error: "Session expirée, reconnectez-vous"});
             res.json({success: true, user: publicCustomer(row)});
         } catch (error) {
             console.error("Shop session lookup error:", error);
@@ -250,7 +418,13 @@ module.exports = {
     normaliseLogin,
     normaliseEmail,
     publicCustomer,
+    resetTtlMinutes,
+    hashResetToken,
+    resetLinkFor,
+    resetDeliveryChannel,
+    deliverResetLink,
     PASSWORD_MESSAGES,
     TOKEN_TTL_SECONDS,
+    RESET_PATH,
     SECRET_MIN
 };

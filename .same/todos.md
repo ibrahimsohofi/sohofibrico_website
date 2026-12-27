@@ -9,16 +9,22 @@
 
 ## Done
 - Frontend redesign: thin `App.tsx` shell, all components, Home / Catalog / Product / Orders pages
-- Customer accounts: `/connexion` + `/inscription` (`pages/Auth.tsx`), header account button + drawer, checkout prefilled from the session (`lib/context.tsx` customer state, `styles/auth.css`); backend `shop/authRoutes.js` (scrypt + HMAC tokens from `authCore.js`), `shop_customers` table, `backend/test/authRoutes.test.js`
+- Customer accounts: `/connexion` + `/inscription` (`pages/Auth.tsx`), header account button + drawer (`components/AuthShell.tsx` shared chrome), checkout prefilled from the session (`lib/context.tsx` customer state, `styles/auth.css`); backend `shop/authRoutes.js` (scrypt + HMAC tokens from `authCore.js`), `shop_customers` table, `backend/test/authRoutes.test.js`
+- Orders linked to the account: `shop_orders.customer_id`, `GET /api/shop/orders` (bearer), `resolveCustomer` in `shop/customerAuth.js`; `/commandes` shows **Mes commandes** + account side card; stale token on checkout → `401 SESSION_EXPIRED`, session dropped, retry as guest
+- Password reset (email link): `/mot-de-passe-oublie` + `/reinitialiser-mot-de-passe` (`pages/PasswordReset.tsx`), `POST /api/shop/auth/forgot|reset`, `shop_password_resets` (hashed single-use tokens), `SHOP_RESET_WEBHOOK_URL` delivery with console fallback + dev notice, `SHOP_STOREFRONT_URL`, `SHOP_RESET_TTL_MINUTES`
+- Checkout for signed-in shoppers: account block replaces the name/e-mail/phone fields (phone asked only when the account has none); `Authorization: Bearer` sent with the order
+- MySQL/API verification: `mysql2` needs `allowPublicKeyRetrieval` on loopback (`DB_TLS=1` for remote hosts); `local-mysql.sh` skips the binlog, creates `sohofi_account_test`, and pulls `libnuma` from the Ubuntu pool; `scripts/seed-dev.js` loads `public/catalog.json`; `test/account.mysql.test.js` walks the full account flow
 - Accessibility lint fixes
 - Stylesheets: `index.css` + `styles/chrome.css`, `commerce.css`, `pages.css`, `rtl.css`
 - Cleanup: unused shadcn components and 60 unused packages removed; Tailwind kept for preflight + `sr-only`
 - Backend: bad `/uploads` paths return a plain 404; Vite proxies `/shop-api` to `:5001`
 
 ## Setup (fresh clone)
-- [x] `bun install` at the root (backend/ not installed yet, not needed for static mode)
-- [ ] Recreate `backend/.env` from `backend/.env.example` (DB credentials, `SHOP_STAFF_SECRET`, checkout rules, `SHOP_AUTH_SECRET` 32+ chars for customer accounts)
+- [x] `bun install` at the root and in `backend/`
+- [x] `backend/.env` recreated from `backend/.env.example` (dev DB credentials, `SHOP_AUTH_SECRET`, `SHOP_STOREFRONT_URL`, reset TTL). Git-ignored, so a fresh clone must recreate it — production needs its own strong `SHOP_AUTH_SECRET`
+- [x] MySQL 8.4 installed and running via `bash backend/scripts/local-mysql.sh start`; `bun run seed` loaded the snapshot (8 categories, 2 697 products, 987 sales rows)
 - [x] Start the dev server on port 5176 (static catalogue mode, `public/catalog.json`)
+- Root `.env` deliberately left without `VITE_SHOP_API_URL`: the preview stays in static mode because the API process does not survive the sandbox pausing. Set `VITE_SHOP_API_URL=/shop-api` (with the API running) for live catalogue/accounts/checkout
 
 ## In progress: Missing pages (MISSING_FEATURES.md section 4)
 - [x] Routing: new views + French slugs, unknown paths -> 404 (`lib/shop.ts`, `lib/context.tsx`)
@@ -41,12 +47,14 @@
 - [ ] Check French, Arabic/RTL, mobile, and dark mode
 - [ ] Fix `bun run catalog`: `scripts/build-catalog.mjs` requires `storefront/backend/shop/catalogRules.js` (monorepo path); should be `backend/shop/catalogRules.js`
 
-## Backend + live checkout (blocked on MySQL)
-- [ ] Start MySQL: `bash backend/scripts/local-mysql.sh install|start` (works without root)
-- [ ] `backend/scripts/seed-dev.js`: seed products, categories, and sales from `public/catalog.json`
-- [ ] Set root `.env` `VITE_SHOP_API_URL=/shop-api`, only after the API is running (otherwise the catalogue fails to load)
-- [ ] Verify live catalogue, checkout, and order lookup end to end
+## Backend + live checkout (MySQL running)
+- [x] Start MySQL: `bash backend/scripts/local-mysql.sh install|start` (works without root)
+- [x] `backend/scripts/seed-dev.js`: seed products, categories, and sales from `public/catalog.json`
+- [x] Verify live catalogue, signup/login, signed-in + guest orders, my orders, password reset, order lookup against the running API (all steps passed)
+- [x] `bun run test:mysql`: checkout suite + account flow suite, both green against MySQL 8.4
+- [ ] Set root `.env` `VITE_SHOP_API_URL=/shop-api` when a browser session against the live API is wanted (only while the API is running, otherwise the catalogue fails to load)
 - Note: `server.js` won't start without a database (`SELECT 1` on startup)
+- Note: production password reset needs `SHOP_RESET_WEBHOOK_URL` (e-mail/SMS/WhatsApp gateway); without it links only reach the server log
 
 ## Staff order workflow
 - [ ] Schema: `shop_orders` audit columns, `shop_order_events`, `shop_staff_users` (+ `schema/shop-checkout.sql`)

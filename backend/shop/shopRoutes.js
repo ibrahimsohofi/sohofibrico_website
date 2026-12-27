@@ -3,18 +3,26 @@
 //   GET  /api/shop/catalog                 -> { success, catalog }
 //   POST /api/shop/orders                  -> { success, order }    cash-on-delivery order with stock holds
 //   GET  /api/shop/orders/:number?phone=   -> { success, order }    status lookup (phone must match)
+//   GET  /api/shop/orders                  -> { success, orders }   the signed-in customer's own orders (Bearer)
 //
 // Products.remaining_stock remains physical on-hand stock. Active COD reservations are stored separately
 // and deducted from public availability. Order creation locks products in ascending ID order, checks live
 // holds, then writes the order, its lines, and its holds in one InnoDB transaction.
+//
+// When the request carries a valid customer bearer token, the order is attached to that account and the
+// account's name / e-mail / phone are used as the order identity; a token that no longer resolves answers
+// 401 SESSION_EXPIRED so the storefront can drop the stale session instead of silently placing a guest order.
 const {randomInt, createHash} = require("node:crypto");
 const {buildCatalog, shopSettings, deliveryFeeFor, round2, isSellable, toShopProduct} = require("./catalogRules");
+const {EMAIL_PATTERN, normaliseEmail, resolveCustomer} = require("./customerAuth");
 
 const ORDER_STATUSES = ["pending", "confirmed", "shipped", "delivered", "cancelled"];
 const MAX_LINES = 100;
+const ORDERS_PER_CUSTOMER = 50;
 const CATALOG_CACHE_MS = 5 * 1000;
 const ORDER_RATE_LIMIT = {windowMs: 10 * 60 * 1000, max: 8};
 const LOOKUP_RATE_LIMIT = {windowMs: 10 * 60 * 1000, max: 24};
+const ACCOUNT_ORDERS_RATE_LIMIT = {windowMs: 10 * 60 * 1000, max: 60};
 const EXPIRY_BATCH_SIZE = 100;
 const EXPIRY_INTERVAL_MS = 30 * 1000;
 
@@ -29,6 +37,7 @@ const ensureShopTables = async (pool) => {
         customer_name VARCHAR(160) NOT NULL,
         customer_phone VARCHAR(20) NOT NULL,
         customer_email VARCHAR(160) NULL,
+        customer_id INT NULL,
         delivery_method ENUM('delivery','pickup') NOT NULL DEFAULT 'delivery',
         city VARCHAR(120) NULL,
         address TEXT NULL,
@@ -44,7 +53,8 @@ const ensureShopTables = async (pool) => {
         INDEX idx_shop_orders_status (status),
         INDEX idx_shop_orders_phone (customer_phone),
         INDEX idx_shop_orders_created (created_at),
-        INDEX idx_shop_orders_expiry (status, reservation_expires_at)
+        INDEX idx_shop_orders_expiry (status, reservation_expires_at),
+        INDEX idx_shop_orders_customer (customer_id, created_at)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
     const [columns] = await pool.execute(
@@ -57,6 +67,10 @@ const ensureShopTables = async (pool) => {
     if (!columnNames.has("reservation_expires_at")) {
         await pool.execute("ALTER TABLE shop_orders ADD COLUMN reservation_expires_at DATETIME NULL AFTER total");
         await pool.execute("ALTER TABLE shop_orders ADD INDEX idx_shop_orders_expiry (status, reservation_expires_at)");
+    }
+    if (!columnNames.has("customer_id")) {
+        await pool.execute("ALTER TABLE shop_orders ADD COLUMN customer_id INT NULL AFTER customer_email");
+        await pool.execute("ALTER TABLE shop_orders ADD INDEX idx_shop_orders_customer (customer_id, created_at)");
     }
     await pool.execute(`
       CREATE TABLE IF NOT EXISTS shop_order_items (
@@ -217,16 +231,23 @@ const expectedQuoteMatches = (expected, method, lines, subtotal, deliveryFee, to
 };
 
 // Validate + normalise the order body. Returns { error, field? } or { value }.
-const normaliseOrder = (body = {}, settings) => {
+// `account` ({id, name, email, phone}) is the signed-in customer when the request carried a
+// valid bearer token: the order is then attached to that account and its profile is the
+// authoritative identity, so the guest contact rules below only apply to what it cannot supply
+// (the delivery phone, when the account has none on file).
+const normaliseOrder = (body = {}, settings, account = null) => {
     if (!body || typeof body !== "object" || Array.isArray(body)) return {error: "Commande invalide", field: "body"};
     const customer = body.customer || {};
     const delivery = body.delivery || {};
-    const name = clean(customer.name, 160);
+    const name = account ? clean(account.name, 160) : clean(customer.name, 160);
     if (name.length < 2) return {error: "Nom requis", field: "name"};
-    const phone = normalisePhone(customer.phone);
+    const accountPhone = account && account.phone ? normalisePhone(account.phone) : null;
+    const phone = accountPhone || normalisePhone(customer.phone);
     if (!phone) return {error: "Numéro de téléphone invalide", field: "phone"};
-    const email = clean(customer.email, 160);
-    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return {error: "E-mail invalide", field: "email"};
+    // An account always has a (validated) e-mail; guests may leave it empty, but not malformed.
+    const email = account ? normaliseEmail(account.email) : clean(customer.email, 160) || null;
+    if (account && !email) return {error: "E-mail invalide", field: "email"};
+    if (email && !EMAIL_PATTERN.test(email)) return {error: "E-mail invalide", field: "email"};
     const method = delivery.method === "pickup" && settings.pickup_enabled ? "pickup" : "delivery";
     const expectedQuote = normaliseExpectedQuote(body.expected_quote);
     if (expectedQuote.error) return {error: expectedQuote.error, field: "expected_quote"};
@@ -250,7 +271,9 @@ const normaliseOrder = (body = {}, settings) => {
         }
     }
     const idempotencyKey = clean(body.idempotency_key, 100) || null;
+    const customerId = account ? Number(account.id) : null;
     const requestHash = createHash("sha256").update(JSON.stringify({
+        customerId,
         name,
         phone,
         email: email || null,
@@ -266,6 +289,7 @@ const normaliseOrder = (body = {}, settings) => {
             idempotencyKey,
             expectedQuote: expectedQuote.value,
             requestHash,
+            customerId,
             name,
             phone,
             email: email || null,
@@ -344,6 +368,19 @@ const registerShopRoutes = (app, getPool) => {
     let catalogCache = null;
     const allowOrder = createRateLimiter(ORDER_RATE_LIMIT);
     const allowLookup = createRateLimiter(LOOKUP_RATE_LIMIT);
+    const allowAccountOrders = createRateLimiter(ACCOUNT_ORDERS_RATE_LIMIT);
+
+    /** The account behind a request, or a 401 response already sent. Throws only on database faults. */
+    const callerOf = async (req, res, pool) => {
+        const caller = await resolveCustomer(req, pool);
+        if (caller.kind === "customer") return caller;
+        if (caller.kind === "expired") {
+            res.status(401).json({success: false, code: "SESSION_EXPIRED", error: "Session expirée, reconnectez-vous"});
+            return null;
+        }
+        res.status(401).json({success: false, code: "AUTH_REQUIRED", error: "Connexion requise"});
+        return null;
+    };
 
     app.get("/api/shop/catalog", async (req, res) => {
         try {
@@ -380,10 +417,29 @@ const registerShopRoutes = (app, getPool) => {
 
     app.post("/api/shop/orders", async (req, res) => {
         const settings = shopSettings();
-        const parsed = normaliseOrder(req.body, settings);
+        const pool = getPool();
+        // Signed-in shoppers order under their account; a stale token must not quietly become a guest order.
+        let account = null;
+        try {
+            const caller = await resolveCustomer(req, pool);
+            if (caller.kind === "expired") {
+                return res.status(401).json({
+                    success: false,
+                    code: "SESSION_EXPIRED",
+                    error: "Session expirée, reconnectez-vous"
+                });
+            }
+            if (caller.kind === "customer") {
+                const row = caller.customer;
+                account = {id: Number(row.id), name: row.name, email: row.email, phone: row.phone || null};
+            }
+        } catch (error) {
+            console.error("Shop order session lookup error:", error);
+            return res.status(500).json({success: false, error: "La commande n'a pas pu être enregistrée"});
+        }
+        const parsed = normaliseOrder(req.body, settings, account);
         if (parsed.error) return res.status(400).json({success: false, error: parsed.error, field: parsed.field});
         const order = parsed.value;
-        const pool = getPool();
 
         try {
             if (order.idempotencyKey) {
@@ -480,10 +536,12 @@ const registerShopRoutes = (app, getPool) => {
                     const [result] = await connection.execute(
                         `INSERT INTO shop_orders
                          (order_number, idempotency_key, request_hash, customer_name, customer_phone, customer_email,
-                          delivery_method, city, address, notes, language, subtotal, delivery_fee, total, reservation_expires_at)
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                        [number, order.idempotencyKey, order.requestHash, order.name, order.phone, order.email, order.method,
-                            order.city, order.address, order.notes, order.language, subtotal, deliveryFee, total, expiresAt]
+                          customer_id, delivery_method, city, address, notes, language, subtotal, delivery_fee, total,
+                          reservation_expires_at)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                        [number, order.idempotencyKey, order.requestHash, order.name, order.phone, order.email,
+                            order.customerId, order.method, order.city, order.address, order.notes, order.language, subtotal,
+                            deliveryFee, total, expiresAt]
                     );
                     insertId = result.insertId;
                 } catch (error) {
@@ -529,6 +587,44 @@ const registerShopRoutes = (app, getPool) => {
             res.status(500).json({success: false, error: "La commande n'a pas pu être enregistrée"});
         } finally {
             if (connection) connection.release();
+        }
+    });
+
+    // The signed-in shopper's own orders, newest first. Guest orders are never listed here.
+    app.get("/api/shop/orders", async (req, res) => {
+        const pool = getPool();
+        try {
+            const caller = await callerOf(req, res, pool);
+            if (!caller) return;
+            if (!allowAccountOrders(String(caller.customer.id))) {
+                return res.status(429).json({success: false, error: "Trop de recherches, réessayez plus tard"});
+            }
+            const [orders] = await pool.execute(
+                `SELECT * FROM shop_orders WHERE customer_id = ?
+                 ORDER BY created_at DESC, id DESC LIMIT ${ORDERS_PER_CUSTOMER}`,
+                [caller.customer.id]
+            );
+            const itemsByOrder = new Map();
+            if (orders.length > 0) {
+                const ids = orders.map((order) => Number(order.id));
+                const placeholders = ids.map(() => "?").join(",");
+                const [items] = await pool.execute(
+                    `SELECT * FROM shop_order_items WHERE order_id IN (${placeholders}) ORDER BY id`,
+                    ids
+                );
+                for (const item of items) {
+                    const list = itemsByOrder.get(Number(item.order_id)) || [];
+                    list.push(item);
+                    itemsByOrder.set(Number(item.order_id), list);
+                }
+            }
+            res.json({
+                success: true,
+                orders: orders.map((order) => publicOrder(order, itemsByOrder.get(Number(order.id)) || []))
+            });
+        } catch (error) {
+            console.error("Shop account orders error:", error);
+            res.status(500).json({success: false, error: "Commandes indisponibles"});
         }
     });
 

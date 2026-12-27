@@ -396,9 +396,15 @@ function useShopState() {
     };
   }, [authToken, dropAuth]);
 
+  /** Account API failures carry the field the server blamed, so forms can localise the message. */
+  const authFailed = (message: string, field?: string) => {
+    const error = new Error(message) as Error & { field?: string };
+    error.field = field;
+    return error;
+  };
   /** POST/GET to the account API; network and error responses become thrown Errors with shop copy. */
   const authRequest = async (path: string, body?: Record<string, unknown>, token = "") => {
-    if (!API) throw new Error(t.authOffline);
+    if (!API) throw authFailed(t.authOffline);
     let res: Response;
     try {
       res = await fetch(`${API}/api/shop/auth/${path}`, {
@@ -410,27 +416,28 @@ function useShopState() {
         ...(body ? { body: JSON.stringify(body) } : {}),
       });
     } catch {
-      throw new Error(t.errNetwork);
+      throw authFailed(t.errNetwork);
     }
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.success) {
-      if (res.status === 429) throw new Error(t.authTooMany);
-      if (res.status === 503) throw new Error(t.authOffline);
-      if (res.status === 409) throw new Error(t.authEmailTaken);
-      if (res.status === 401) throw new Error(t.authBadCredentials);
-      throw new Error(data.error || t.errNetwork);
+      const field = typeof data.field === "string" ? data.field : undefined;
+      if (res.status === 429) throw authFailed(t.authTooMany, field);
+      if (res.status === 503) throw authFailed(t.authOffline, field);
+      if (res.status === 409) throw authFailed(t.authEmailTaken, "email");
+      if (res.status === 401) throw authFailed(t.authBadCredentials, "password");
+      throw authFailed(data.error || t.errNetwork, field);
     }
     return data;
   };
   const signup = async (input: { name: string; email: string; phone?: string; password: string }) => {
     const data = await authRequest("signup", input);
-    if (!isCustomer(data.user) || typeof data.token !== "string") throw new Error(t.errNetwork);
+    if (!isCustomer(data.user) || typeof data.token !== "string") throw authFailed(t.errNetwork);
     keepAuth(data.token, data.user);
     return data.user;
   };
   const login = async (input: { email: string; password: string }) => {
     const data = await authRequest("login", input);
-    if (!isCustomer(data.user) || typeof data.token !== "string") throw new Error(t.errNetwork);
+    if (!isCustomer(data.user) || typeof data.token !== "string") throw authFailed(t.errNetwork);
     keepAuth(data.token, data.user);
     return data.user;
   };
@@ -438,6 +445,7 @@ function useShopState() {
   const logout = async () => {
     const token = authToken;
     dropAuth();
+    notify({ tone: "ok", title: t.signedOutToast });
     if (!token || !API) return;
     try {
       await fetch(`${API}/api/shop/auth/logout`, {
@@ -448,6 +456,49 @@ function useShopState() {
       /* already signed out locally; the token simply expires on its own */
     }
   };
+  /** Ask for a reset link; resolves with the channel the API reported (never with the link itself). */
+  const forgotPassword = async (email: string) => {
+    const data = await authRequest("forgot", { email: email.trim() });
+    return data.delivery === "webhook" ? "webhook" : data.delivery === "console" ? "console" : "none";
+  };
+  const resetPassword = async (token: string, password: string) => {
+    await authRequest("reset", { token, password });
+  };
+
+  /* the signed-in customer's own orders (GET /api/shop/orders) */
+  const [myOrders, setMyOrders] = useState<Order[]>([]);
+  const [myOrdersState, setMyOrdersState] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  const loadMyOrders = useCallback(async () => {
+    if (!API || !authToken) {
+      setMyOrders([]);
+      setMyOrdersState("idle");
+      return;
+    }
+    setMyOrdersState("loading");
+    try {
+      const res = await fetch(`${API}/api/shop/orders`, { headers: { Authorization: `Bearer ${authToken}` } });
+      if (res.status === 401) {
+        // Signed out on another device, or the password was reset: drop the stale session.
+        dropAuth();
+        setMyOrders([]);
+        setMyOrdersState("idle");
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success || !Array.isArray(data.orders)) throw new Error("Orders unavailable");
+      setMyOrders(data.orders as Order[]);
+      setMyOrdersState("ready");
+    } catch {
+      setMyOrdersState("error");
+    }
+  }, [authToken, dropAuth]);
+  // Signing out (or losing the session) drops the account's order list with it.
+  useEffect(() => {
+    if (!customer) {
+      setMyOrders([]);
+      setMyOrdersState("idle");
+    }
+  }, [customer]);
 
   /* recently viewed */
   const [viewed, setViewed] = useState<number[]>(() => storedJson(STORAGE_KEYS.viewed, [], isNumberArray));
@@ -512,9 +563,16 @@ function useShopState() {
     viewed,
     markViewed,
     customer,
+    authToken,
     signup,
     login,
     logout,
+    expireSession: dropAuth,
+    forgotPassword,
+    resetPassword,
+    myOrders,
+    myOrdersState,
+    loadMyOrders,
   };
 }
 

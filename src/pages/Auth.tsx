@@ -1,7 +1,7 @@
-import { ChevronRight, LogIn, LogOut, Package, ShieldCheck, UserPlus, UserRound } from "lucide-react";
-import { type FormEvent, type ReactNode, useRef, useState } from "react";
+import { LogIn, LogOut, Package, UserPlus } from "lucide-react";
+import { type FormEvent, useRef, useState } from "react";
+import { AuthBand, AuthField, AuthShell, authInputProps } from "../components/AuthShell";
 import { ViewLink } from "../components/InfoKit";
-import { Kicker } from "../components/Primitives";
 import { useDocumentTitle, useShop } from "../lib/context";
 import { LIVE_ORDERING, isEmail, normalisePhone } from "../lib/shop";
 
@@ -45,36 +45,13 @@ function AuthPage({ mode }: { mode: Mode }) {
   else if (signingUp && [...password].length < 8) errors.password = t.authPasswordTooShort;
   const errorFor = (key: FieldKey) => (showErrors ? errors[key] : undefined);
 
-  const field = (key: FieldKey, label: string, input: ReactNode, help?: string) => {
-    const error = errorFor(key);
-    return (
-      <div className={`field${error ? " is-invalid" : ""}`}>
-        <label htmlFor={`auth-${key}`}>{label}</label>
-        {input}
-        {error ? (
-          <small className="field-error" id={`auth-${key}-err`}>
-            {error}
-          </small>
-        ) : (
-          help && <small className="field-help">{help}</small>
-        )}
-      </div>
-    );
-  };
-  const inputProps = (key: FieldKey) => ({
-    id: `auth-${key}`,
-    name: key,
+  const bind = (key: FieldKey, set: (value: string) => void) => ({
+    ...authInputProps(`auth-${key}`, key, errorFor(key)),
     value: key === "name" ? name : key === "email" ? email : key === "phone" ? phone : password,
-    onChange: (event: { target: { value: string } }) => {
-      const value = event.target.value;
-      if (key === "name") setName(value);
-      else if (key === "email") setEmail(value);
-      else if (key === "phone") setPhone(value);
-      else setPassword(value);
-    },
-    "aria-invalid": errorFor(key) ? true : undefined,
-    "aria-describedby": errorFor(key) ? `auth-${key}-err` : undefined,
+    onChange: (event: { target: { value: string } }) => set(event.target.value),
   });
+  const focusFirst = (key: FieldKey) =>
+    formRef.current?.querySelector<HTMLElement>(`[name="${key}"]`)?.focus();
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -82,7 +59,7 @@ function AuthPage({ mode }: { mode: Mode }) {
     setFormError("");
     const first = (["name", "email", "phone", "password"] as FieldKey[]).find((key) => errors[key]);
     if (first) {
-      formRef.current?.querySelector<HTMLElement>(`[name="${first}"]`)?.focus();
+      focusFirst(first);
       return;
     }
     setBusy(true);
@@ -109,185 +86,127 @@ function AuthPage({ mode }: { mode: Mode }) {
   const crumbLabel = signingUp ? t.signupNav : t.loginNav;
 
   return (
-    <section className="orders">
-      <header className="page-head orders-head">
-        <div className="shell">
-          <nav className="crumbs" aria-label={t.mainNav}>
-            <ViewLink to="home" className="crumbs-link">
-              {t.home}
-            </ViewLink>
-            <ChevronRight size={12} className="flip-rtl" />
-            <span aria-current="page">{crumbLabel}</span>
-          </nav>
-          <div className="page-head-row">
-            <div className="page-head-copy">
-              <Kicker tone="orange">{t.authKicker}</Kicker>
-              <h1 className="page-title">{pageTitle}</h1>
-              <p className="page-lede">{pageLede}</p>
+    <AuthShell crumb={crumbLabel} title={pageTitle} lede={pageLede}>
+      {customer ? (
+        <div className="track-card auth-card">
+          <AuthBand label={t.myAccount} />
+          <div className="track-card-body">
+            <p className="auth-hello">{fill(t.accountGreeting, { name: customer.name })}</p>
+            <dl className="auth-facts">
+              <div>
+                <dt>{t.authEmail}</dt>
+                <dd dir="ltr">{customer.email}</dd>
+              </div>
+              {customer.phone && (
+                <div>
+                  <dt>{t.phone}</dt>
+                  <dd dir="ltr">{customer.phone}</dd>
+                </div>
+              )}
+            </dl>
+            <div className="track-actions">
+              <button type="button" className="btn btn-primary btn-lg" onClick={() => nav("orders")}>
+                <Package size={17} strokeWidth={2.2} />
+                {t.orders}
+              </button>
+              <button type="button" className="btn btn-ghost btn-lg" onClick={() => void logout()}>
+                <LogOut size={17} strokeWidth={2.2} />
+                {t.signOut}
+              </button>
             </div>
           </div>
         </div>
-      </header>
-
-      <div className="shell orders-layout">
-        <div className="orders-main">
-          {customer ? (
-            <div className="track-card auth-card">
-              <div className="track-card-band">
-                <span>{t.myAccount}</span>
-                <span>SB · CLIENT</span>
-              </div>
-              <div className="track-card-body">
-                <p className="auth-hello">{fill(t.accountGreeting, { name: customer.name })}</p>
-                <dl className="auth-facts">
-                  <div>
-                    <dt>{t.authEmail}</dt>
-                    <dd dir="ltr">{customer.email}</dd>
-                  </div>
-                  {customer.phone && (
-                    <div>
-                      <dt>{t.phone}</dt>
-                      <dd dir="ltr">{customer.phone}</dd>
-                    </div>
-                  )}
-                </dl>
-                <div className="track-actions">
-                  <button type="button" className="btn btn-primary btn-lg" onClick={() => nav("orders")}>
-                    <Package size={17} strokeWidth={2.2} />
-                    {t.orders}
-                  </button>
-                  <button type="button" className="btn btn-ghost btn-lg" onClick={() => void logout()}>
-                    <LogOut size={17} strokeWidth={2.2} />
-                    {t.signOut}
-                  </button>
-                </div>
-              </div>
-            </div>
-          ) : (
-            <>
-              <form ref={formRef} className="track-card auth-card" onSubmit={submit} noValidate>
-                <div className="track-card-band">
-                  <span>{signingUp ? t.signupBand : t.loginBand}</span>
-                  <span>SB · CLIENT</span>
-                </div>
-                <div className="track-card-body">
-                  {!LIVE_ORDERING && <p className="form-alert is-soft">{t.authOffline}</p>}
-                  {signingUp &&
-                    field(
-                      "name",
-                      t.fullName,
-                      <input {...inputProps("name")} autoComplete="name" spellCheck={false} data-autofocus />,
-                    )}
-                  {signingUp ? (
-                    <div className="field-row">
-                      {field(
-                        "email",
-                        t.authEmail,
-                        <input
-                          {...inputProps("email")}
-                          type="email"
-                          inputMode="email"
-                          autoComplete="email"
-                          placeholder={t.authEmailPlaceholder}
-                          dir="ltr"
-                          spellCheck={false}
-                        />,
-                      )}
-                      {field(
-                        "phone",
-                        t.phoneOptional,
-                        <input
-                          {...inputProps("phone")}
-                          type="tel"
-                          inputMode="tel"
-                          autoComplete="tel"
-                          placeholder={t.phonePlaceholder}
-                          dir="ltr"
-                        />,
-                        t.authPhoneHelp,
-                      )}
-                    </div>
-                  ) : (
-                    field(
-                      "email",
-                      t.authEmail,
-                      <input
-                        {...inputProps("email")}
-                        type="email"
-                        inputMode="email"
-                        autoComplete="email"
-                        placeholder={t.authEmailPlaceholder}
-                        dir="ltr"
-                        spellCheck={false}
-                        data-autofocus
-                      />,
-                    )
-                  )}
-                  {field(
-                    "password",
-                    t.authPassword,
+      ) : (
+        <>
+          <form ref={formRef} className="track-card auth-card" onSubmit={submit} noValidate>
+            <AuthBand label={signingUp ? t.signupBand : t.loginBand} />
+            <div className="track-card-body">
+              {!LIVE_ORDERING && <p className="form-alert is-soft">{t.authOffline}</p>}
+              {signingUp && (
+                <AuthField id="auth-name" label={t.fullName} error={errorFor("name")}>
+                  <input {...bind("name", setName)} autoComplete="name" spellCheck={false} data-autofocus />
+                </AuthField>
+              )}
+              {signingUp ? (
+                <div className="field-row">
+                  <AuthField id="auth-email" label={t.authEmail} error={errorFor("email")}>
                     <input
-                      {...inputProps("password")}
-                      type="password"
-                      autoComplete={signingUp ? "new-password" : "current-password"}
-                      placeholder={signingUp ? t.authPasswordPlaceholder : undefined}
-                      maxLength={128}
-                    />,
-                    signingUp ? t.authPasswordHelp : undefined,
-                  )}
-                  {formError && (
-                    <p className="form-alert" role="alert">
-                      {formError}
-                    </p>
-                  )}
-                  <div className="track-actions">
-                    <button type="submit" className="btn btn-primary btn-lg" disabled={busy || !LIVE_ORDERING}>
-                      {signingUp ? <UserPlus size={17} strokeWidth={2.2} /> : <LogIn size={17} strokeWidth={2.2} />}
-                      {busy ? t.authBusy : signingUp ? t.signupAction : t.signInAction}
-                    </button>
-                  </div>
+                      {...bind("email", setEmail)}
+                      type="email"
+                      inputMode="email"
+                      autoComplete="email"
+                      placeholder={t.authEmailPlaceholder}
+                      dir="ltr"
+                      spellCheck={false}
+                    />
+                  </AuthField>
+                  <AuthField id="auth-phone" label={t.phoneOptional} error={errorFor("phone")} help={t.authPhoneHelp}>
+                    <input
+                      {...bind("phone", setPhone)}
+                      type="tel"
+                      inputMode="tel"
+                      autoComplete="tel"
+                      placeholder={t.phonePlaceholder}
+                      dir="ltr"
+                    />
+                  </AuthField>
                 </div>
-              </form>
-              <p className="auth-switch">
-                {signingUp ? t.haveAccount : t.noAccountYet}{" "}
-                <ViewLink to={signingUp ? "login" : "signup"} className="info-link">
-                  {signingUp ? t.signInAction : t.createAccount}
-                </ViewLink>
-              </p>
-            </>
-          )}
-        </div>
-
-        <aside className="orders-side">
-          <div className="side-card side-help">
-            <h2>{t.authWhyTitle}</h2>
-            <ul>
-              <li>
-                <UserRound size={16} />
-                {t.authWhy1}
-              </li>
-              <li>
-                <ShieldCheck size={16} />
-                {t.authWhy2}
-              </li>
-              <li>
-                <Package size={16} />
-                {t.authWhy3}
-              </li>
-            </ul>
-            <ViewLink to="contact" className="btn btn-primary btn-block">
-              {t.contactUs}
+              ) : (
+                <AuthField id="auth-email" label={t.authEmail} error={errorFor("email")}>
+                  <input
+                    {...bind("email", setEmail)}
+                    type="email"
+                    inputMode="email"
+                    autoComplete="email"
+                    placeholder={t.authEmailPlaceholder}
+                    dir="ltr"
+                    spellCheck={false}
+                    data-autofocus
+                  />
+                </AuthField>
+              )}
+              <AuthField
+                id="auth-password"
+                label={t.authPassword}
+                error={errorFor("password")}
+                help={signingUp ? t.authPasswordHelp : undefined}
+              >
+                <input
+                  {...bind("password", setPassword)}
+                  type="password"
+                  autoComplete={signingUp ? "new-password" : "current-password"}
+                  placeholder={signingUp ? t.authPasswordPlaceholder : undefined}
+                  maxLength={128}
+                />
+              </AuthField>
+              {!signingUp && (
+                <p className="auth-forgot">
+                  <ViewLink to="forgot" className="info-link">
+                    {t.forgotLink}
+                  </ViewLink>
+                </p>
+              )}
+              {formError && (
+                <p className="form-alert" role="alert">
+                  {formError}
+                </p>
+              )}
+              <div className="track-actions">
+                <button type="submit" className="btn btn-primary btn-lg" disabled={busy || !LIVE_ORDERING}>
+                  {signingUp ? <UserPlus size={17} strokeWidth={2.2} /> : <LogIn size={17} strokeWidth={2.2} />}
+                  {busy ? t.authBusy : signingUp ? t.signupAction : t.signInAction}
+                </button>
+              </div>
+            </div>
+          </form>
+          <p className="auth-switch">
+            {signingUp ? t.haveAccount : t.noAccountYet}{" "}
+            <ViewLink to={signingUp ? "login" : "signup"} className="info-link">
+              {signingUp ? t.signInAction : t.createAccount}
             </ViewLink>
-          </div>
-          <div className="side-card">
-            <h2>{t.authHelpTitle}</h2>
-            <p>{t.authHelpText}</p>
-            <ViewLink to="faq" className="btn btn-ghost btn-block">
-              {t.authGoFaq}
-            </ViewLink>
-          </div>
-        </aside>
-      </div>
-    </section>
+          </p>
+        </>
+      )}
+    </AuthShell>
   );
 }
