@@ -111,7 +111,7 @@ const ensureShopTables = async (pool) => {
       CREATE TABLE IF NOT EXISTS shop_order_events (
         id BIGINT AUTO_INCREMENT PRIMARY KEY,
         order_id INT NOT NULL,
-        type ENUM('created','confirmed','shipped','delivered','cancelled','expired','note') NOT NULL,
+        type ENUM('created','confirmed','shipped','delivered','cancelled','expired','note','notified') NOT NULL,
         note VARCHAR(500) NULL,
         actor_id INT NULL,
         actor_name VARCHAR(160) NULL,
@@ -121,6 +121,15 @@ const ensureShopTables = async (pool) => {
         CONSTRAINT fk_shop_order_events_order FOREIGN KEY (order_id) REFERENCES shop_orders(id) ON DELETE CASCADE
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
+    // Tables created before customer notifications existed lack 'notified' in the ENUM.
+    const [eventColumns] = await pool.execute(
+        "SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'shop_order_events' AND COLUMN_NAME = 'type'"
+    );
+    if (eventColumns.length > 0 && !String(eventColumns[0].COLUMN_TYPE).includes("'notified'")) {
+        await pool.execute(
+            "ALTER TABLE shop_order_events MODIFY COLUMN type ENUM('created','confirmed','shipped','delivered','cancelled','expired','note','notified') NOT NULL"
+        );
+    }
 };
 
 /**
@@ -134,14 +143,15 @@ const recordOrderEvent = (executor, {orderId, type, note = null, actorId = null,
     );
 
 /**
- * Attach orders a shopper placed as a guest to the account they just created. Only
- * unlinked orders (`customer_id IS NULL`) whose e-mail or phone matches the account's are
- * taken; an order that already belongs to an account is never moved. Returns the count.
- * The match is on unverified contact details, so treat it as a convenience, not proof of identity.
+ * Attach unlinked orders (`customer_id IS NULL`) to an account — but only through contact
+ * details that account has PROVEN: the e-mail if `email_verified_at` is set, the phone if
+ * `phone_verified_at` is set. An unverified sign-up claims nothing, so nobody can read another
+ * shopper's orders just by typing their address or number at sign-up. Orders already attached
+ * to an account are never moved. Returns the number of orders claimed.
  */
 const claimGuestOrders = async (executor, account) => {
-    const email = account.email ? String(account.email).trim().toLowerCase() : "";
-    const phone = normalisePhone(account.phone);
+    const email = account.email && account.email_verified_at ? String(account.email).trim().toLowerCase() : "";
+    const phone = account.phone && account.phone_verified_at ? normalisePhone(account.phone) : null;
     const matches = [];
     const params = [Number(account.id)];
     if (email) {

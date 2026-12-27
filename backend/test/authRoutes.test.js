@@ -27,14 +27,72 @@ const createFakeDb = () => {
     const statements = [];
     // Guest orders a sign-up may claim, so the tests can assert the match really ran.
     const orders = [];
+    const verifications = [];
     let nextCustomerId = 1;
     let nextResetId = 1;
+    let nextVerificationId = 1;
     const utcNow = () => new Date().toISOString().slice(0, 19).replace("T", " ");
 
     const execute = async (sql, params = []) => {
         const statement = sql.replace(/\s+/g, " ").trim();
         statements.push({sql: statement, params});
         if (/^CREATE TABLE IF NOT EXISTS/i.test(statement)) return [{}, []];
+        if (/^SELECT COLUMN_NAME FROM information_schema\.COLUMNS WHERE TABLE_SCHEMA = DATABASE\(\) AND TABLE_NAME = 'shop_customers'/i.test(statement)) {
+            return [
+                [
+                    {COLUMN_NAME: "id"},
+                    {COLUMN_NAME: "name"},
+                    {COLUMN_NAME: "email"},
+                    {COLUMN_NAME: "phone"},
+                    {COLUMN_NAME: "password_hash"},
+                    {COLUMN_NAME: "token_version"},
+                    {COLUMN_NAME: "email_verified_at"},
+                    {COLUMN_NAME: "phone_verified_at"}
+                ],
+                []
+            ];
+        }
+        if (/^INSERT INTO shop_verifications/i.test(statement)) {
+            const [customerId, channel, tokenHash, expiresAt] = params;
+            if (verifications.some((row) => row.token_hash === tokenHash)) {
+                const error = new Error("Duplicate entry");
+                error.code = "ER_DUP_ENTRY";
+                throw error;
+            }
+            const row = {id: nextVerificationId++, customer_id: Number(customerId), channel, token_hash: tokenHash, expires_at: expiresAt, used_at: null};
+            verifications.push(row);
+            return [{insertId: row.id, affectedRows: 1}, []];
+        }
+        if (/^UPDATE shop_verifications SET used_at = UTC_TIMESTAMP\(\) WHERE customer_id = \? AND channel = \? AND used_at IS NULL/i.test(statement)) {
+            let changed = 0;
+            for (const row of verifications) {
+                if (row.customer_id === Number(params[0]) && row.channel === params[1] && row.used_at === null) {
+                    row.used_at = utcNow();
+                    changed += 1;
+                }
+            }
+            return [{affectedRows: changed}, []];
+        }
+        if (/^SELECT id, customer_id, channel FROM shop_verifications WHERE token_hash = \? AND used_at IS NULL AND expires_at > UTC_TIMESTAMP\(\)/i.test(statement)) {
+            const now = utcNow();
+            const channel = params.length > 1 ? params[1] : null;
+            return [
+                verifications
+                    .filter((row) => row.token_hash === params[0] && row.used_at === null && row.expires_at > now && (!channel || row.channel === channel))
+                    .map((row) => ({id: row.id, customer_id: row.customer_id, channel: row.channel})),
+                []
+            ];
+        }
+        if (/^UPDATE shop_customers SET email_verified_at = IFNULL\(email_verified_at, UTC_TIMESTAMP\(\)\) WHERE id = \?/i.test(statement)) {
+            const row = customers.find((customer) => customer.id === Number(params[0]));
+            if (row && !row.email_verified_at) row.email_verified_at = utcNow();
+            return [{affectedRows: row ? 1 : 0}, []];
+        }
+        if (/^UPDATE shop_customers SET phone_verified_at = IFNULL\(phone_verified_at, UTC_TIMESTAMP\(\)\) WHERE id = \?/i.test(statement)) {
+            const row = customers.find((customer) => customer.id === Number(params[0]));
+            if (row && !row.phone_verified_at) row.phone_verified_at = utcNow();
+            return [{affectedRows: row ? 1 : 0}, []];
+        }
         if (/^INSERT INTO shop_customers/i.test(statement)) {
             const [name, email, phone, passwordHash] = params;
             if (customers.some((customer) => customer.email === email)) {
@@ -42,7 +100,17 @@ const createFakeDb = () => {
                 error.code = "ER_DUP_ENTRY";
                 throw error;
             }
-            const row = {id: nextCustomerId++, name, email, phone, password_hash: passwordHash, token_version: 1, created_at: new Date()};
+            const row = {
+                id: nextCustomerId++,
+                name,
+                email,
+                phone,
+                password_hash: passwordHash,
+                token_version: 1,
+                email_verified_at: null,
+                phone_verified_at: null,
+                created_at: new Date()
+            };
             customers.push(row);
             return [{insertId: row.id, affectedRows: 1}, []];
         }
@@ -125,6 +193,7 @@ const createFakeDb = () => {
         customers,
         resets,
         orders,
+        verifications,
         statements,
         utcNow
     };
@@ -212,21 +281,40 @@ test("login validation keeps wrong passwords as a plain 401 rather than a valida
 test("publicCustomer never exposes the password hash or token version", () => {
     const row = {id: 4, name: "Sara Test", email: "sara@example.ma", phone: null, password_hash: "scrypt$...", token_version: 3};
     const publicShape = publicCustomer(row);
-    assert.deepEqual(Object.keys(publicShape).sort(), ["created_at", "email", "id", "name", "phone"]);
+    assert.deepEqual(Object.keys(publicShape).sort(), [
+        "created_at",
+        "email",
+        "email_verified",
+        "id",
+        "name",
+        "phone",
+        "phone_verified"
+    ]);
     assert.equal(publicShape.id, 4);
     assert.equal(publicShape.phone, null);
+    assert.equal(publicShape.email_verified, false);
+    assert.equal(publicShape.phone_verified, false);
+    const verified = publicCustomer({...row, email_verified_at: new Date(), phone_verified_at: new Date()});
+    assert.equal(verified.email_verified, true);
+    assert.equal(verified.phone_verified, true);
 });
 
-test("ensureAuthTables creates the customer and password-reset tables", async () => {
+test("ensureAuthTables creates the customer, reset and verification tables", async () => {
     const db = createFakeDb();
     await ensureAuthTables(db.pool);
-    const created = db.statements.map((entry) => entry.sql);
+    const created = db.statements.map((entry) => entry.sql).filter((sql) => sql.startsWith("CREATE TABLE"));
+    assert.equal(created.length, 3);
     assert.match(created[0], /CREATE TABLE IF NOT EXISTS shop_customers/);
     assert.match(created[0], /UNIQUE KEY uq_shop_customers_email \(email\)/);
     assert.match(created[0], /token_version INT NOT NULL DEFAULT 1/);
+    assert.match(created[0], /email_verified_at DATETIME NULL/);
+    assert.match(created[0], /phone_verified_at DATETIME NULL/);
     assert.match(created[1], /CREATE TABLE IF NOT EXISTS shop_password_resets/);
     assert.match(created[1], /UNIQUE KEY uq_shop_password_resets_token \(token_hash\)/);
     assert.match(created[1], /FOREIGN KEY \(customer_id\)/);
+    assert.match(created[2], /CREATE TABLE IF NOT EXISTS shop_verifications/);
+    assert.match(created[2], /channel ENUM\('email','phone'\) NOT NULL/);
+    assert.match(created[2], /UNIQUE KEY uq_shop_verifications_token \(token_hash\)/);
 });
 
 test("sign-up, sign-in, session check and sign-out work together", async () => {
@@ -293,7 +381,7 @@ test("sign-up, sign-in, session check and sign-out work together", async () => {
     });
 });
 
-test("sign-up claims guest orders that share the account's e-mail or phone", async () => {
+test("sign-up no longer claims anything: only verified contact details do", async () => {
     const db = createFakeDb();
     db.orders.push(
         {order_number: "WEB-1", customer_email: "Sara@Example.MA", customer_phone: "0699999999", customer_id: null},
@@ -302,22 +390,52 @@ test("sign-up claims guest orders that share the account's e-mail or phone", asy
         {order_number: "WEB-4", customer_email: "sara@example.ma", customer_phone: "0612345678", customer_id: 99}
     );
     await withServer(db.pool, {secret: SECRET}, async (base) => {
-        const signup = await post(`${base}/api/shop/auth/signup`, SIGNUP);
-        assert.equal(signup.status, 201);
-        const body = await signup.json();
-        assert.equal(body.claimed_orders, 2, "one order matched by e-mail and one by phone");
+        const logs = await capturingLogs(async (lines) => {
+            const signup = await post(`${base}/api/shop/auth/signup`, SIGNUP);
+            assert.equal(signup.status, 201);
+            const body = await signup.json();
+            assert.equal(body.claimed_orders, undefined, "an unverified account claims nothing");
+            assert.equal(body.user.email_verified, false);
+            assert.equal(body.user.phone_verified, false);
+            // Development delivery: the e-mail link and the phone code are logged.
+            assert.deepEqual(body.verification, {email: "console", phone: "console"});
+            assert.ok(lines.some((line) => line.includes("[verify e-mail] sara@example.ma")));
+            assert.ok(lines.some((line) => line.includes("[verify phone] 0612345678")));
+        });
+        void logs;
+        // Nothing was attached by the sign-up itself, even though both details match orders.
+        assert.deepEqual(
+            db.orders.map((order) => order.customer_id),
+            [null, null, null, 99],
+            "unverified contact details never claim orders"
+        );
+
+        // Confirming the e-mail link claims only the e-mail match.
+        const link = /\[verify e-mail\] sara@example\.ma: (\S+) \(valid/.exec(logs.join("\n"))?.[1];
+        const token = /token=([^&\s]+)/.exec(link)[1];
+        const confirmEmail = await post(`${base}/api/shop/auth/verify/confirm`, {token});
+        assert.equal(confirmEmail.status, 200);
+        const confirmed = await confirmEmail.json();
+        assert.equal(confirmed.verified, "email");
+        assert.equal(confirmed.user.email_verified, true);
+        assert.equal(confirmed.user.phone_verified, false);
+        assert.equal(confirmed.claimed_orders, 1, "only the order carrying the proven e-mail");
         assert.deepEqual(
             db.orders.map((order) => [order.order_number, order.customer_id]),
-            [["WEB-1", body.user.id], ["WEB-2", body.user.id], ["WEB-3", null], ["WEB-4", 99]],
-            "unrelated and already-linked orders are left alone"
+            [["WEB-1", 1], ["WEB-2", null], ["WEB-3", null], ["WEB-4", 99]],
+            "the phone-matched order waits for the phone to be proven, and linked orders stay put"
         );
-        // A second account with neither matching detail claims nothing.
-        const second = await post(`${base}/api/shop/auth/signup`, {
-            name: "Other Person",
-            email: "other@example.ma",
-            password: "another long password"
-        });
-        assert.equal((await second.json()).claimed_orders, 0);
+
+        // Confirming the phone code then claims the phone match.
+        const code = /\[verify phone\] 0612345678: code (\d{6})/.exec(logs.join("\n"))[1];
+        const confirmPhone = await post(`${base}/api/shop/auth/verify/confirm`, {token: code, channel: "phone"});
+        assert.equal(confirmPhone.status, 200);
+        const phoneConfirmed = await confirmPhone.json();
+        assert.equal(phoneConfirmed.verified, "phone");
+        assert.equal(phoneConfirmed.user.phone_verified, true);
+        assert.equal(phoneConfirmed.claimed_orders, 1);
+        assert.equal(db.orders[1].customer_id, 1);
+        assert.equal(db.orders[2].customer_id, null, "an unrelated e-mail and phone still claim nothing");
     });
 });
 
@@ -563,7 +681,15 @@ test("with Resend configured the reset link is e-mailed by the API itself", asyn
 
     try {
         await withServer(db.pool, {secret: SECRET, env}, async (base) => {
-            await post(`${base}/api/shop/auth/signup`, SIGNUP);
+            const signup = await post(`${base}/api/shop/auth/signup`, SIGNUP);
+            assert.equal(signup.status, 201);
+            // Phone codes go through WhatsApp (or the log), never e-mail.
+            assert.deepEqual((await signup.json()).verification, {email: "email", phone: "console"});
+            // The sign-up itself e-mailed the verification link through the same provider.
+            assert.equal(sent.length, 1);
+            assert.match(sent[0].body.subject, /Confirmez votre adresse e-mail/);
+            assert.match(sent[0].body.text, /https:\/\/shop\.example\.ma\/verification\?token=/);
+
             const logs = await capturingLogs(async (lines) => {
                 const response = await post(`${base}/api/shop/auth/forgot`, {email: "sara@example.ma"});
                 assert.equal(response.status, 200);
@@ -572,15 +698,16 @@ test("with Resend configured the reset link is e-mailed by the API itself", asyn
             });
             assert.equal(logs.length, 0);
 
-            assert.equal(sent.length, 1);
-            assert.equal(sent[0].method, "POST");
-            assert.equal(sent[0].url, "/emails");
-            assert.equal(sent[0].auth, "Bearer re_test_key");
-            assert.equal(sent[0].body.from, "SOHOFI BRICO <no-reply@sohofi.ma>");
-            assert.deepEqual(sent[0].body.to, ["sara@example.ma"]);
-            assert.match(sent[0].body.subject, /mot de passe/i);
-            const link = /https:\/\/shop\.example\.ma\/reinitialiser-mot-de-passe\?token=([A-Za-z0-9_%-]+)/.exec(sent[0].body.text)[0];
-            assert.ok(sent[0].body.html.includes(link), "the HTML body carries the same link");
+            assert.equal(sent.length, 2, "sign-up verification + reset link");
+            const resetMail = sent[1];
+            assert.equal(resetMail.method, "POST");
+            assert.equal(resetMail.url, "/emails");
+            assert.equal(resetMail.auth, "Bearer re_test_key");
+            assert.equal(resetMail.body.from, "SOHOFI BRICO <no-reply@sohofi.ma>");
+            assert.deepEqual(resetMail.body.to, ["sara@example.ma"]);
+            assert.match(resetMail.body.subject, /mot de passe/i);
+            const link = /https:\/\/shop\.example\.ma\/reinitialiser-mot-de-passe\?token=([A-Za-z0-9_%-]+)/.exec(resetMail.body.text)[0];
+            assert.ok(resetMail.body.html.includes(link), "the HTML body carries the same link");
             const token = decodeURIComponent(/token=([^&\s"]+)/.exec(link)[1]);
 
             const reset = await post(`${base}/api/shop/auth/reset`, {token, password: "new long password"});
@@ -686,5 +813,122 @@ test("reset route hashes with the same password rules as sign-up", async () => {
         const res = await post(`${base}/api/shop/auth/reset`, {token: "", password: "long enough password"});
         assert.equal(res.status, 400);
         assert.equal((await res.json()).field, "token");
+    });
+});
+
+test("verify/send requires a session, respects the channel and invalidates the previous code", async () => {
+    const db = createFakeDb();
+    await withServer(db.pool, {secret: SECRET, env: {}}, async (base) => {
+        const signup = await post(`${base}/api/shop/auth/signup`, SIGNUP);
+        const {token: session} = await signup.json();
+
+        assert.equal((await post(`${base}/api/shop/auth/verify/send`, {channel: "email"})).status, 401);
+        assert.equal((await post(`${base}/api/shop/auth/verify/send`, {channel: "sms"}, session)).status, 400);
+
+        const sent = await capturingLogs(async (lines) => {
+            const response = await post(`${base}/api/shop/auth/verify/send`, {channel: "phone"}, session);
+            assert.equal(response.status, 200);
+            assert.deepEqual(await response.json(), {success: true, channel: "phone", delivery: "console"});
+            assert.match(lines.at(-1), /\[verify phone\] 0612345678: code \d{6}/);
+            return /code (\d{6})/.exec(lines.at(-1))[1];
+        });
+        // Signup issued one code, the resend closed it: exactly one live phone verification remains.
+        const live = db.verifications.filter((row) => row.channel === "phone" && row.used_at === null);
+        assert.equal(live.length, 1);
+        const firstCodeRow = db.verifications.find((row) => row.channel === "phone" && row.used_at !== null);
+        assert.ok(firstCodeRow, "the code from sign-up was closed by the resend");
+
+        const old = await post(`${base}/api/shop/auth/verify/confirm`, {token: "000000", channel: "phone"});
+        assert.equal(old.status, 400, "a code that is not the live one is refused");
+        assert.equal((await old.json()).field, "token");
+
+        // A phone code cannot be confirmed on the e-mail channel, and vice versa.
+        const wrongChannel = await post(`${base}/api/shop/auth/verify/confirm`, {token: sent, channel: "email"});
+        assert.equal(wrongChannel.status, 400);
+
+        const ok = await post(`${base}/api/shop/auth/verify/confirm`, {token: sent, channel: "phone"});
+        assert.equal(ok.status, 200);
+        assert.equal((await ok.json()).verified, "phone");
+
+        const replay = await post(`${base}/api/shop/auth/verify/confirm`, {token: sent, channel: "phone"});
+        assert.equal(replay.status, 400, "a code works only once");
+    });
+});
+
+test("an account with no phone on file cannot request a phone code", async () => {
+    const db = createFakeDb();
+    await withServer(db.pool, {secret: SECRET, env: {}}, async (base) => {
+        const signup = await post(`${base}/api/shop/auth/signup`, {name: "No Phone", email: "nophone@example.ma", password: "long enough password"});
+        const body = await signup.json();
+        assert.deepEqual(body.verification, {email: "console", phone: null});
+        const res = await post(`${base}/api/shop/auth/verify/send`, {channel: "phone"}, body.token);
+        assert.equal(res.status, 400);
+        assert.equal((await res.json()).field, "phone");
+    });
+});
+
+test("expired verification tokens are refused and the account stays unverified", async () => {
+    const db = createFakeDb();
+    await withServer(db.pool, {secret: SECRET, env: {}}, async (base) => {
+        const signup = await post(`${base}/api/shop/auth/signup`, SIGNUP);
+        const {token: session} = await signup.json();
+        const link = await capturingLogs(async (lines) => {
+            await post(`${base}/api/shop/auth/verify/send`, {channel: "email"}, session);
+            return /\[verify e-mail\] sara@example\.ma: (\S+)/.exec(lines.at(-1))[1];
+        });
+        const token = decodeURIComponent(/token=([^&\s]+)/.exec(link)[1]);
+        db.verifications.find((row) => row.channel === "email" && row.used_at === null).expires_at = "2020-01-01 00:00:00";
+
+        const expired = await post(`${base}/api/shop/auth/verify/confirm`, {token});
+        assert.equal(expired.status, 400);
+        const sessionInfo = await me(base, session);
+        const user = (await sessionInfo.json()).user;
+        assert.equal(user.email_verified, false);
+    });
+});
+
+test("verification sends are rate limited per account and channel", async () => {
+    const db = createFakeDb();
+    await withServer(db.pool, {secret: SECRET, env: {}}, async (base) => {
+        const signup = await post(`${base}/api/shop/auth/signup`, SIGNUP);
+        const {token: session} = await signup.json();
+        await capturingLogs(async () => {
+            for (let attempt = 0; attempt < 5; attempt++) {
+                const res = await post(`${base}/api/shop/auth/verify/send`, {channel: "email"}, session);
+                assert.equal(res.status, 200);
+            }
+            const blocked = await post(`${base}/api/shop/auth/verify/send`, {channel: "email"}, session);
+            assert.equal(blocked.status, 429);
+            // The phone channel keeps its own budget.
+            const phone = await post(`${base}/api/shop/auth/verify/send`, {channel: "phone"}, session);
+            assert.equal(phone.status, 200);
+        });
+    });
+});
+
+test("login and session responses report the verification state", async () => {
+    const db = createFakeDb();
+    await withServer(db.pool, {secret: SECRET, env: {}}, async (base) => {
+        const signup = await post(`${base}/api/shop/auth/signup`, SIGNUP);
+        const signupBody = await signup.json();
+        assert.equal(signupBody.user.email_verified, false);
+        assert.equal(signupBody.user.phone_verified, false);
+
+        const login = await post(`${base}/api/shop/auth/login`, {email: "sara@example.ma", password: SIGNUP.password});
+        const loginBody = await login.json();
+        assert.equal(loginBody.user.email_verified, false);
+
+        const code = await capturingLogs(async (lines) => {
+            await post(`${base}/api/shop/auth/verify/send`, {channel: "phone"}, loginBody.token);
+            return /code (\d{6})/.exec(lines.at(-1))[1];
+        });
+        const confirm = await post(`${base}/api/shop/auth/verify/confirm`, {token: code});
+        assert.equal(confirm.status, 200);
+        const confirmed = await confirm.json();
+        assert.equal(confirmed.user.phone_verified, true);
+        assert.equal(confirmed.user.email_verified, false);
+        const current = await me(base, loginBody.token);
+        const currentUser = (await current.json()).user;
+        assert.equal(currentUser.phone_verified, true);
     });
 });

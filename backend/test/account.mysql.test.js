@@ -1,6 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const {once} = require("node:events");
+const http = require("node:http");
 const express = require("express");
 const mysql = require("mysql2/promise");
 const {createHash} = require("node:crypto");
@@ -330,7 +331,34 @@ test("MySQL account flow: orders attached to the account, my orders list, and pa
         const meAfterLogout = await jsonRequest(base, "/api/shop/auth/me", {token: secondToken});
         assert.equal(meAfterLogout.status, 401);
 
-        /* ---- 10. staff back office: queue, confirm, ship, deliver, cancel, note ---- */
+        /* ---- 10. customer notifications + staff back office ---- */
+        // From here on the API has a mail provider (Resend stub) and a WhatsApp gateway (stub),
+        // so every status change staff make is delivered and recorded in the audit trail.
+        const mails = [];
+        const whatsapps = [];
+        const stubServer = (sink, payload = '{"id":"e_test"}') =>
+            http.createServer((req, res) => {
+                let body = "";
+                req.on("data", (chunk) => {
+                    body += chunk;
+                });
+                req.on("end", () => {
+                    sink.push({url: req.url, headers: req.headers, body: JSON.parse(body || "{}")});
+                    res.writeHead(200, {"Content-Type": "application/json"});
+                    res.end(payload);
+                });
+            });
+        const mailStub = stubServer(mails);
+        const waStub = stubServer(whatsapps, '{"ok":true}');
+        mailStub.listen(0, "127.0.0.1");
+        waStub.listen(0, "127.0.0.1");
+        await once(mailStub, "listening");
+        await once(waStub, "listening");
+        process.env.RESEND_API_KEY = "re_account_test";
+        process.env.SHOP_EMAIL_FROM = "SOHOFI BRICO <no-reply@sohofi.test>";
+        process.env.RESEND_API_BASE = `http://127.0.0.1:${mailStub.address().port}`;
+        process.env.SHOP_WHATSAPP_WEBHOOK_URL = `http://127.0.0.1:${waStub.address().port}/send`;
+        try {
         const staffBare = await jsonRequest(base, "/api/staff/orders");
         assert.equal(staffBare.status, 401, "the queue needs a staff session");
         // A customer session is not a staff session, even though both are signed by HMAC.
@@ -369,6 +397,33 @@ test("MySQL account flow: orders attached to the account, my orders list, and pa
         assert.equal(confirmed.status, 200, JSON.stringify(confirmed.body));
         assert.equal(confirmed.body.order.status, "confirmed");
         assert.equal(confirmed.body.order.reservation_expires_at, null, "confirmed orders no longer expire");
+
+        // Confirming tells the customer (e-mail + WhatsApp here) and records what went out.
+        assert.deepEqual(
+            confirmed.body.notifications.map((notice) => [notice.channel, notice.ok, notice.to]),
+            [["email", true, "sara@example.test"], ["whatsapp", true, "0612345678"]]
+        );
+        assert.equal(mails.length, 1);
+        assert.deepEqual(mails[0].body.to, ["sara@example.test"]);
+        assert.equal(mails[0].body.from, "SOHOFI BRICO <no-reply@sohofi.test>");
+        assert.match(mails[0].body.subject, new RegExp(`Votre commande ${secondNumber} est confirmée`));
+        assert.match(mails[0].body.text, /Sara Test/);
+        assert.match(mails[0].body.text, /en magasin/);
+        assert.match(mails[0].body.text, /\/commandes/);
+        assert.match(mails[0].body.html, /Suivre ma commande/);
+        assert.equal(whatsapps.length, 1);
+        assert.equal(whatsapps[0].url, "/send");
+        assert.equal(whatsapps[0].body.to, "+212612345678");
+        assert.equal(whatsapps[0].body.kind, "order_status");
+        assert.equal(whatsapps[0].body.status, "confirmed");
+        assert.match(whatsapps[0].body.text, new RegExp(secondNumber));
+        assert.deepEqual(
+            confirmed.body.order.events.map((event) => event.type),
+            ["created", "confirmed", "notified", "notified"]
+        );
+        assert.equal(confirmed.body.order.events[2].note, "E-mail envoyé au client (sara@example.test)");
+        assert.equal(confirmed.body.order.events[3].note, "WhatsApp envoyé au client (0612345678)");
+        assert.equal(confirmed.body.order.events[2].actor_name, "Boss One");
         const [frozenHolds] = await pool.execute(
             "SELECT status, expires_at FROM shop_stock_reservations WHERE order_id = ?",
             [confirmed.body.order.id]
@@ -410,13 +465,16 @@ test("MySQL account flow: orders attached to the account, my orders list, and pa
         );
         assert.deepEqual(consumedHolds.map((hold) => hold.status), ["consumed"]);
 
-        // The audit trail records who did what, in order.
+        // The audit trail records who did what, in order (notified rows are customer messages).
         assert.deepEqual(
-            delivered.body.order.events.map((event) => event.type),
+            delivered.body.order.events.map((event) => event.type).filter((type) => type !== "notified"),
             ["created", "confirmed", "shipped", "delivered"]
         );
-        assert.equal(delivered.body.order.events[1].actor_name, "Boss One");
-        assert.equal(delivered.body.order.events[2].note, "Remis au livreur");
+        assert.equal(delivered.body.order.events.filter((event) => event.type === "notified").length, 6, "3 steps × 2 channels");
+        assert.match(mails.at(-1).body.subject, new RegExp(`Votre commande ${secondNumber} est livrée`));
+        const shippedEvent = delivered.body.order.events.find((event) => event.type === "shipped");
+        assert.equal(shippedEvent.actor_name, "Boss One");
+        assert.equal(shippedEvent.note, "Remis au livreur");
 
         // A delivered order can no longer be cancelled; a pending one still can, releasing its hold.
         const cancelDelivered = await jsonRequest(base, `/api/staff/orders/${secondNumber}/cancel`, {
@@ -499,31 +557,117 @@ test("MySQL account flow: orders attached to the account, my orders list, and pa
         });
         assert.equal(disabledLogin.status, 401);
 
-        /* ---- 11. guest-order claim at sign-up ---- */
-        const claimGuest = await jsonRequest(base, "/api/shop/orders", {
+        /* ---- 11. verification at sign-up: only proven contact details claim guest orders ---- */
+        const guestByEmail = await jsonRequest(base, "/api/shop/orders", {
             method: "POST",
             body: {
-                idempotency_key: "guest-claim-1",
-                customer: {name: "Claim Shopper", phone: "0655555555", email: "Claim@Example.test"},
+                idempotency_key: "guest-claim-email",
+                customer: {name: "Claim Shopper", phone: "0644444444", email: "Verif@Example.test"},
                 delivery: {method: "pickup"},
                 items: [{product_id: 802, quantity: 1}],
                 expected_quote: {...quote(802, 1, 15, 0), delivery_method: "pickup"}
             }
         });
-        assert.equal(claimGuest.status, 201, JSON.stringify(claimGuest.body));
+        assert.equal(guestByEmail.status, 201, JSON.stringify(guestByEmail.body));
+        const guestByPhone = await jsonRequest(base, "/api/shop/orders", {
+            method: "POST",
+            body: {
+                idempotency_key: "guest-claim-phone",
+                customer: {name: "Phone Only", phone: "0655555555"},
+                delivery: {method: "pickup"},
+                items: [{product_id: 802, quantity: 1}],
+                expected_quote: {...quote(802, 1, 15, 0), delivery_method: "pickup"}
+            }
+        });
+        assert.equal(guestByPhone.status, 201, JSON.stringify(guestByPhone.body));
+        const guestNumberA = guestByEmail.body.order.order_number;
+        const guestNumberB = guestByPhone.body.order.order_number;
+
         const claimSignup = await jsonRequest(base, "/api/shop/auth/signup", {
             method: "POST",
-            body: {name: "Claim Shopper", email: "claim@example.test", phone: "0655555555", password: "claim long password"}
+            body: {name: "Claim Shopper", email: "verif@example.test", phone: "0655555555", password: "claim long password"}
         });
         assert.equal(claimSignup.status, 201);
-        assert.equal(claimSignup.body.claimed_orders, 1, "the guest order matched by e-mail is attached");
+        const claimant = claimSignup.body.user.id;
+        assert.equal(claimSignup.body.user.email_verified, false);
+        assert.equal(claimSignup.body.user.phone_verified, false);
+        assert.equal(claimSignup.body.claimed_orders, undefined, "an unverified sign-up claims nothing");
+        // Signing up mailed the verification link and sent a WhatsApp code.
+        assert.deepEqual(claimSignup.body.verification, {email: "email", phone: "whatsapp"});
+        const [[unclaimedA]] = await pool.execute("SELECT customer_id FROM shop_orders WHERE order_number = ?", [guestNumberA]);
+        const [[unclaimedB]] = await pool.execute("SELECT customer_id FROM shop_orders WHERE order_number = ?", [guestNumberB]);
+        assert.equal(unclaimedA.customer_id, null, "typing someone's e-mail claims nothing until it is proven");
+        assert.equal(unclaimedB.customer_id, null);
+        const [verificationRows] = await pool.execute("SELECT channel, token_hash FROM shop_verifications WHERE customer_id = ?", [claimant]);
+        assert.equal(verificationRows.length, 2);
+        // Only hashes are stored: neither the link token nor the 6-digit code is in the database.
+        for (const row of verificationRows) assert.match(row.token_hash, /^[a-f0-9]{64}$/);
+
+        const verificationMail = mails.at(-1);
+        assert.deepEqual(verificationMail.body.to, ["verif@example.test"]);
+        assert.match(verificationMail.body.subject, /Confirmez votre adresse e-mail/);
+        const verifyLink = /http:\/\/localhost:5176\/verification\?token=([A-Za-z0-9_-]+)/.exec(verificationMail.body.text);
+        assert.ok(verifyLink, "the e-mail carries the verification link");
+        const verificationWhatsapp = whatsapps.at(-1);
+        assert.equal(verificationWhatsapp.body.kind, "verification_code");
+        assert.equal(verificationWhatsapp.body.to, "+212655555555");
+        const code = /code (\d{6})/.exec(verificationWhatsapp.body.text)[1];
+
+        // A wrong code is refused and proves nothing.
+        const wrongCode = await jsonRequest(base, "/api/shop/auth/verify/confirm", {
+            method: "POST",
+            body: {token: "000000", channel: "phone"}
+        });
+        assert.equal(wrongCode.status, 400);
+        const [[stillUnclaimed]] = await pool.execute("SELECT customer_id FROM shop_orders WHERE order_number = ?", [guestNumberB]);
+        assert.equal(stillUnclaimed.customer_id, null);
+
+        // Confirming the e-mail claims only the order carrying that e-mail.
+        const emailConfirmed = await jsonRequest(base, "/api/shop/auth/verify/confirm", {
+            method: "POST",
+            body: {token: verifyLink[1]}
+        });
+        assert.equal(emailConfirmed.status, 200, JSON.stringify(emailConfirmed.body));
+        assert.equal(emailConfirmed.body.verified, "email");
+        assert.equal(emailConfirmed.body.user.email_verified, true);
+        assert.equal(emailConfirmed.body.user.phone_verified, false);
+        assert.equal(emailConfirmed.body.claimed_orders, 1);
+        const [[claimedA]] = await pool.execute("SELECT customer_id FROM shop_orders WHERE order_number = ?", [guestNumberA]);
+        const [[unclaimedB2]] = await pool.execute("SELECT customer_id FROM shop_orders WHERE order_number = ?", [guestNumberB]);
+        assert.equal(claimedA.customer_id, claimant);
+        assert.equal(unclaimedB2.customer_id, null, "the phone-matched order waits for the phone to be proven");
+        const replayLink = await jsonRequest(base, "/api/shop/auth/verify/confirm", {method: "POST", body: {token: verifyLink[1]}});
+        assert.equal(replayLink.status, 400);
+
+        // Confirming the WhatsApp code claims the phone-matched order.
+        const phoneConfirmed = await jsonRequest(base, "/api/shop/auth/verify/confirm", {
+            method: "POST",
+            body: {token: code, channel: "phone"}
+        });
+        assert.equal(phoneConfirmed.status, 200, JSON.stringify(phoneConfirmed.body));
+        assert.equal(phoneConfirmed.body.verified, "phone");
+        assert.equal(phoneConfirmed.body.user.phone_verified, true);
+        assert.equal(phoneConfirmed.body.claimed_orders, 1);
+        const [[claimedB]] = await pool.execute("SELECT customer_id FROM shop_orders WHERE order_number = ?", [guestNumberB]);
+        assert.equal(claimedB.customer_id, claimant);
+
         const claimedList = await jsonRequest(base, "/api/shop/orders", {token: claimSignup.body.token});
-        assert.equal(claimedList.body.orders.length, 1);
-        assert.equal(claimedList.body.orders[0].order_number, claimGuest.body.order.order_number);
-        const [claimedRow] = await pool.execute("SELECT customer_id FROM shop_orders WHERE order_number = ?", [
-            claimGuest.body.order.order_number
-        ]);
-        assert.equal(claimedRow[0].customer_id, claimSignup.body.user.id);
+        assert.equal(claimedList.status, 200);
+        assert.deepEqual(
+            claimedList.body.orders.map((order) => order.order_number).sort(),
+            [guestNumberA, guestNumberB].sort(),
+            "the signed-in account now sees both verified orders"
+        );
+        const me = await jsonRequest(base, "/api/shop/auth/me", {token: claimSignup.body.token});
+        assert.equal(me.body.user.email_verified, true);
+        assert.equal(me.body.user.phone_verified, true);
+        } finally {
+            for (const key of ["RESEND_API_KEY", "SHOP_EMAIL_FROM", "RESEND_API_BASE", "SHOP_WHATSAPP_WEBHOOK_URL"]) {
+                delete process.env[key];
+            }
+            await new Promise((resolve) => mailStub.close(resolve));
+            await new Promise((resolve) => waStub.close(resolve));
+        }
     } finally {
         if (server) await closeServer(server);
         await pool.end();

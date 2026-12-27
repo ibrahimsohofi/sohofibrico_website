@@ -32,12 +32,16 @@ const {
     verifyPassword,
     burnPasswordCheck
 } = require("./staffAuth");
-const {recordOrderEvent, invalidateShopCatalog, asUtcDateTime, asUtcIso} = require("./shopRoutes");
+const {recordOrderEvent, invalidateShopCatalog, normalisePhone, asUtcDateTime, asUtcIso} = require("./shopRoutes");
+const {notifyOrderStatus, outcomeNote} = require("./notify");
 
 const LOGIN_RATE_LIMIT = {windowMs: 15 * 60 * 1000, max: 10};
 const QUEUE_LIMIT_DEFAULT = 50;
 const QUEUE_LIMIT_MAX = 200;
 const NOTE_MAX = 500;
+const SEARCH_MAX = 80;
+// Actions that change what the customer is waiting for: each one notifies them.
+const NOTIFYING_EVENTS = new Set(["confirmed", "shipped", "delivered", "cancelled"]);
 const EVENT_TYPES = ["created", "confirmed", "shipped", "delivered", "cancelled", "expired", "note"];
 // Far-future hold expiry used once staff confirm an order: the reservation must stop lapsing.
 const FROZEN_HOLD_UNTIL = "9999-12-31 23:59:59";
@@ -53,6 +57,36 @@ const STATUS_LABELS = {
 const cleanNote = (value) => {
     const text = String(value ?? "").replace(/\s+/g, " ").trim();
     return text ? text.slice(0, NOTE_MAX) : "";
+};
+
+/** Escape LIKE wildcards so a search for "50%" or "a_b" matches literally. */
+const likeTerm = (value) => `%${String(value).replace(/[!%_]/g, (char) => `!${char}`)}%`;
+
+/**
+ * WHERE fragment for the staff search box: order number, customer name, e-mail, or phone
+ * (digits typed in any format). Empty string when there is nothing to search.
+ */
+const searchFilter = (rawQuery) => {
+    const query = String(rawQuery ?? "").replace(/\s+/g, " ").trim().slice(0, SEARCH_MAX);
+    if (!query) return {query: "", sql: "", params: []};
+    const term = likeTerm(query);
+    const parts = [
+        "order_number LIKE ? ESCAPE '!'",
+        "customer_name LIKE ? ESCAPE '!'",
+        "LOWER(customer_email) LIKE LOWER(?) ESCAPE '!'"
+    ];
+    const params = [term, term, term];
+    const digits = query.replace(/\D/g, "");
+    if (digits.length >= 3) {
+        parts.push("customer_phone LIKE ? ESCAPE '!'");
+        params.push(likeTerm(digits));
+    }
+    const phone = normalisePhone(query);
+    if (phone) {
+        parts.push("customer_phone = ?");
+        params.push(phone);
+    }
+    return {query, sql: `(${parts.join(" OR ")})`, params};
 };
 
 const asIso = (value) => {
@@ -215,22 +249,33 @@ const registerStaffRoutes = (app, getPool, options = {}) => {
             const pool = getPool();
             // The queue is what still needs packing: pending, confirmed and shipped orders.
             const queueStatuses = ["pending", "confirmed", "shipped"];
-            let where = "";
-            let params = [];
-            if (wanted === "queue") {
-                where = "WHERE status IN ('pending','confirmed','shipped')";
-            } else if (wanted === "all") {
-                where = "";
+            const search = searchFilter(req.query.q);
+            const conditions = [];
+            const params = [];
+            // A search from the queue tab spans every status (an order number is usually looked up
+            // after it was delivered); a specific status tab keeps its filter while searching.
+            if (wanted === "queue" && !search.query) {
+                conditions.push("status IN ('pending','confirmed','shipped')");
+            } else if (wanted === "all" || (wanted === "queue" && search.query)) {
+                // no status condition
             } else if (STATUS_LABELS[wanted]) {
-                where = "WHERE status = ?";
-                params = [wanted];
+                conditions.push("status = ?");
+                params.push(wanted);
             } else {
                 return res.status(400).json({success: false, error: "Filtre inconnu", field: "status"});
             }
+            if (search.sql) {
+                conditions.push(search.sql);
+                params.push(...search.params);
+            }
+            const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+            const order = search.query
+                ? "ORDER BY o.created_at DESC, o.id DESC"
+                : "ORDER BY (o.status = 'pending') DESC, o.created_at ASC, o.id ASC";
             const [orders] = await pool.execute(
                 `SELECT o.*, (SELECT COUNT(*) FROM shop_order_items i WHERE i.order_id = o.id) AS items_count
                  FROM shop_orders o ${where}
-                 ORDER BY (o.status = 'pending') DESC, o.created_at ASC, o.id ASC
+                 ${order}
                  LIMIT ${limit}`,
                 params
             );
@@ -246,9 +291,11 @@ const registerStaffRoutes = (app, getPool, options = {}) => {
             };
             res.json({
                 success: true,
-                orders: orders.map((order) => staffOrderSummary(order, order.items_count)),
+                orders: orders.map((summary) => staffOrderSummary(summary, summary.items_count)),
                 counts,
-                statuses: queueStatuses
+                statuses: queueStatuses,
+                query: search.query,
+                matched: orders.length
             });
         } catch (error) {
             console.error("Staff queue error:", error);
@@ -391,8 +438,39 @@ const registerStaffRoutes = (app, getPool, options = {}) => {
             await connection.commit();
             // Any stock change (deliver) or status change can alter what the storefront shows.
             invalidateShopCatalog();
+
+            // Tell the customer their order moved on (e-mail and/or WhatsApp when configured).
+            // Delivery happens after the commit: a slow or failing provider never undoes the action,
+            // and every attempt is written into the audit trail so staff can see what went out.
+            let notifications = [];
+            if (NOTIFYING_EVENTS.has(eventType)) {
+                try {
+                    notifications = await notifyOrderStatus(order, eventType, env());
+                    for (const outcome of notifications) {
+                        await recordOrderEvent(pool, {
+                            orderId: order.id,
+                            type: "notified",
+                            note: outcomeNote(outcome),
+                            actorId: Number(staff.id),
+                            actorName: staff.name
+                        });
+                    }
+                } catch (error) {
+                    console.error("Order status notification error:", error.message);
+                }
+            }
+
             const detail = await loadDetail(pool, "id = ?", [order.id]);
-            res.json({success: true, order: detail});
+            res.json({
+                success: true,
+                order: detail,
+                notifications: notifications.map((outcome) => ({
+                    channel: outcome.channel,
+                    ok: outcome.ok,
+                    to: outcome.to,
+                    reason: outcome.reason
+                }))
+            });
         } catch (error) {
             if (connection) {
                 try {
@@ -449,6 +527,7 @@ module.exports = {
     registerStaffRoutes,
     ensureStaffTables,
     staffOrderSummary,
+    searchFilter,
     EVENT_TYPES,
     STATUS_LABELS,
     FROZEN_HOLD_UNTIL,
