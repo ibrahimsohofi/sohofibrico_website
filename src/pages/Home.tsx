@@ -6,9 +6,10 @@ import { Barcode, ShelfLabel } from "../components/ProductVisual";
 import { SearchBox } from "../components/SearchBox";
 import { aisleStyle, aisleVars } from "../lib/catalogUi";
 import { useDocumentTitle, useShop } from "../lib/context";
-import { type Product, integer, money, whatsappUrl } from "../lib/shop";
+import { type Product, freeDeliveryFrom, integer, money, whatsappUrl } from "../lib/shop";
+import { SHOP } from "../lib/shopInfo";
 
-const FOUNDED = 1998;
+const FOUNDED = SHOP.founded;
 
 export function HomePage() {
   const {
@@ -26,7 +27,7 @@ export function HomePage() {
     viewed,
     categoryName,
   } = useShop();
-  useDocumentTitle(t.titleHome);
+  useDocumentTitle(t.titleHome, t.heroSub);
 
   const aisles = useMemo(
     () => [...categories].filter((c) => c.count > 0).sort((a, b) => b.count - a.count),
@@ -41,9 +42,14 @@ export function HomePage() {
   const wa = whatsappUrl(t.whatsappIntro);
   const [line1, line2] = t.heroTitle.split("\n");
 
+  const freeFrom = freeDeliveryFrom(settings);
   const marquee = [
     t.delivery,
-    settings ? fill(t.deliveryFreeFrom, { amount: money(settings.free_delivery_from) }) : t.deliveryInfo,
+    settings
+      ? freeFrom > 0
+        ? fill(t.deliveryFreeFrom, { amount: money(freeFrom) })
+        : fill(t.deliveryFrom, { fee: money(settings.delivery_fee) })
+      : t.deliveryInfo,
     t.secure,
     t.pickup,
     t.sinceYear,
@@ -263,11 +269,13 @@ export function HomePage() {
               <b>{t.delivery}</b>
               <span>{settings ? fill(t.deliveryFrom, { fee: money(settings.delivery_fee) }) : t.deliverySub}</span>
             </li>
-            <li>
-              <PackageCheck size={22} strokeWidth={1.8} />
-              <b>{t.free}</b>
-              <span>{settings ? fill(t.freeFrom, { amount: money(settings.free_delivery_from) }) : t.deliveryInfo}</span>
-            </li>
+            {(!settings || freeFrom > 0) && (
+              <li>
+                <PackageCheck size={22} strokeWidth={1.8} />
+                <b>{t.free}</b>
+                <span>{settings ? fill(t.freeFrom, { amount: money(freeFrom) }) : t.deliveryInfo}</span>
+              </li>
+            )}
             <li>
               <Store size={22} strokeWidth={1.8} />
               <b>{t.pickup}</b>

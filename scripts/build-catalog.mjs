@@ -1,14 +1,16 @@
 #!/usr/bin/env node
-// Builds storefront/public/catalog.json, the static catalogue the online shop reads when no
-// live API is configured (VITE_SHOP_API_URL empty). Run it again before each deploy so prices
-// and stock are current.
+// Builds public/catalog.json, the static catalogue the online shop reads when no live API is
+// configured (VITE_SHOP_API_URL empty). Run it again before each deploy so prices and stock are
+// current — or snapshot the live API with --from-api.
 //
-//   bun run catalog                                  # from ../databases/products_manager.sql
-//   bun run catalog -- --from-sql path/to/dump.sql   # another phpMyAdmin dump
-//   bun run catalog -- --from-api http://localhost:5000   # from the running products_manager API
+//   bun run catalog -- --from-api http://localhost:5001   # from the running storefront API
+//   bun run catalog -- --from-sql path/to/dump.sql        # from a phpMyAdmin / mysqldump file
+//   bun run catalog -- --out /tmp/catalog.json            # another destination
 //
-// Publication rules (price not entered, placeholder images, private columns) live in
-// storefront/backend/shop/catalogRules.js, shared with GET /api/shop/catalog.
+// The default source is public/catalog.json's own live counterpart: the storefront API on
+// http://localhost:5001, so there is no missing SQL snapshot to ship. Publication rules (price
+// not entered, placeholder images, private columns) live in backend/shop/catalogRules.js, shared
+// with GET /api/shop/catalog.
 // No dependencies: Node 18+ or Bun.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -17,9 +19,9 @@ import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = join(HERE, "..");
-const REPO_ROOT = join(APP_ROOT, "..");
 const require = createRequire(import.meta.url);
-const { buildCatalog } = require(join(REPO_ROOT, "storefront/backend/shop/catalogRules.js"));
+const { buildCatalog } = require(join(APP_ROOT, "backend/shop/catalogRules.js"));
+const DEFAULT_API = process.env.SHOP_API_URL || "http://localhost:5001";
 
 function parseArgs(argv) {
   const args = { fromSql: null, fromApi: null, out: join(APP_ROOT, "public/catalog.json") };
@@ -37,7 +39,7 @@ function parseArgs(argv) {
       i++;
     }
   }
-  if (!args.fromSql && !args.fromApi) args.fromSql = join(REPO_ROOT, "databases/products_manager.sql");
+  if (!args.fromSql && !args.fromApi) args.fromApi = DEFAULT_API.replace(/\/+$/, "");
   return args;
 }
 

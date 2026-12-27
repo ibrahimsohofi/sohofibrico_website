@@ -1,11 +1,13 @@
 const path = require("node:path");
 const express = require("express");
 const cors = require("cors");
+const helmet = require("helmet");
 const mysql = require("mysql2/promise");
 const dotenv = require("dotenv");
-const {ensureShopTables, registerShopRoutes, expireShopReservations, EXPIRY_INTERVAL_MS} = require("./shop/shopRoutes");
+const {ensureShopTables, registerShopRoutes, expireShopReservations, autoCancelPending, EXPIRY_INTERVAL_MS} = require("./shop/shopRoutes");
 const {ensureAuthTables, registerAuthRoutes, SECRET_MIN} = require("./shop/authRoutes");
 const {registerStaffRoutes, ensureStaffTables, STAFF_SECRET_MIN} = require("./shop/staffRoutes");
+const {emailConfigured, whatsappConfigured, staffAlertEmails, staffAlertPhones} = require("./shop/notify");
 
 // backend/.env is the API's own config (same file scripts/local-mysql.sh reads). The root .env
 // belongs to the Vite frontend and only holds public VITE_* values.
@@ -19,6 +21,13 @@ const allowedOrigins = (process.env.SHOP_ALLOWED_ORIGINS || "http://localhost:51
   .filter(Boolean);
 
 app.set("trust proxy", process.env.TRUST_PROXY === "1");
+// Security headers. The API answers JSON and product images only, so no HTML policy is needed and
+// uploads must stay embeddable from the storefront origin (cross-origin resource policy).
+app.use(helmet({
+  contentSecurityPolicy: false,
+  crossOriginEmbedderPolicy: false,
+  crossOriginResourcePolicy: {policy: "cross-origin"},
+}));
 app.use(cors({
   origin(origin, callback) {
     if (!origin || allowedOrigins.includes("*") || allowedOrigins.includes(origin)) {
@@ -31,6 +40,28 @@ app.use(cors({
   maxAge: 86400,
 }));
 app.use(express.json({limit: "32kb"}));
+
+// Structured request log (one JSON line per request) so a host's log viewer stays readable and
+// slow or failing routes stand out. LOG_REQUESTS=0 turns it off; health checks are always skipped.
+if (process.env.LOG_REQUESTS !== "0") {
+  app.use((req, res, next) => {
+    const started = process.hrtime.bigint();
+    res.on("finish", () => {
+      if (req.path === "/health") return;
+      const ms = Number(process.hrtime.bigint() - started) / 1e6;
+      const line = {
+        at: new Date().toISOString(),
+        method: req.method,
+        path: req.originalUrl.split("?")[0],
+        status: res.statusCode,
+        ms: Math.round(ms),
+      };
+      if (res.statusCode >= 500) console.error(JSON.stringify(line));
+      else console.log(JSON.stringify(line));
+    });
+    next();
+  });
+}
 
 const uploadsDir = path.resolve(
   process.env.SHOP_UPLOADS_DIR || path.join(__dirname, "../../products_manager/backend/uploads"),
@@ -72,11 +103,29 @@ if (String(process.env.SHOP_AUTH_SECRET || "").trim().length < SECRET_MIN) {
 if (String(process.env.SHOP_STAFF_SECRET || "").trim().length < STAFF_SECRET_MIN) {
   console.warn(`SHOP_STAFF_SECRET is missing or shorter than ${STAFF_SECRET_MIN} characters: the /equipe back office is disabled`);
 }
+if (!emailConfigured(process.env) && !whatsappConfigured(process.env)) {
+  console.warn("No message channel configured (RESEND_API_KEY + SHOP_EMAIL_FROM, or SHOP_WHATSAPP_WEBHOOK_URL): customer messages and staff alerts only reach the server log");
+}
+if (staffAlertEmails(process.env).length === 0 && staffAlertPhones(process.env).length === 0) {
+  console.warn("No staff alert destination configured (SHOP_STAFF_ALERT_EMAIL / SHOP_STAFF_ALERT_WHATSAPP): new orders are only logged");
+}
+if (autoCancelPending(process.env)) {
+  console.warn("SHOP_AUTO_CANCEL_PENDING=1: pending orders whose stock hold expires are cancelled automatically");
+}
 
 app.get("/health", async (_req, res) => {
   try {
     await pool.query("SELECT 1");
-    res.json({ok: true, service: "sohofi-storefront-api"});
+    res.json({
+      ok: true,
+      service: "sohofi-storefront-api",
+      accounts: String(process.env.SHOP_AUTH_SECRET || "").trim().length >= SECRET_MIN,
+      staff: String(process.env.SHOP_STAFF_SECRET || "").trim().length >= STAFF_SECRET_MIN,
+      email: emailConfigured(process.env),
+      whatsapp: whatsappConfigured(process.env),
+      staff_alerts: staffAlertEmails(process.env).length + staffAlertPhones(process.env).length,
+      auto_cancel_pending: autoCancelPending(process.env),
+    });
   } catch {
     res.status(503).json({ok: false, service: "sohofi-storefront-api"});
   }

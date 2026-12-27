@@ -2,7 +2,7 @@ import { ArrowUpRight, MessageCircle, Phone } from "lucide-react";
 import { useMemo } from "react";
 import { aisleStyle } from "../lib/catalogUi";
 import { useShop } from "../lib/context";
-import { type InfoView, money, whatsappUrl } from "../lib/shop";
+import { type InfoView, freeDeliveryFrom, money, whatsappUrl } from "../lib/shop";
 import { SHOP, telHref } from "../lib/shopInfo";
 import { ViewLink, pageMeta } from "./InfoKit";
 import { Brand, Stamp } from "./Primitives";
@@ -71,7 +71,9 @@ export function Footer() {
           </ul>
           <ul className="footer-facts">
             {settings && <li>{fill(t.deliveryFrom, { fee: money(settings.delivery_fee) })}</li>}
-            {settings && <li>{fill(t.deliveryFreeFrom, { amount: money(settings.free_delivery_from) })}</li>}
+            {settings && freeDeliveryFrom(settings) > 0 && (
+              <li>{fill(t.deliveryFreeFrom, { amount: money(freeDeliveryFrom(settings)) })}</li>
+            )}
             <li>{t.codInfo}</li>
           </ul>
         </div>

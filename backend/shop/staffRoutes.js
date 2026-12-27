@@ -12,8 +12,11 @@
 //   POST /api/staff/orders/:number/note     Bearer {note}          -> { success, order }
 //
 // Lifecycle: pending -> confirmed -> shipped -> delivered, with cancel available while pending or
-// confirmed. A pending order whose stock hold lapsed is cancelled by the expiry worker; confirming
-// it before that happens freezes the hold (no expiry) so stock stays reserved until delivery.
+// confirmed. A pending order whose stock hold lapsed keeps its `pending` status (the expiry worker
+// releases the units so they return to sale) unless SHOP_AUTO_CANCEL_PENDING=1 is set. Confirming
+// a lapsed order re-checks availability under row locks and re-acquires the holds at once; if the
+// stock is gone the action answers 409 STOCK_GONE. Confirming a live order freezes its hold (no
+// expiry) so stock stays reserved until delivery.
 // Delivering an order is the point where reserved units leave the shelf: the order's lines are
 // subtracted from `products.remaining_stock` and the holds are marked consumed, in the same
 // transaction. Cancelling or expiry marks the holds released/expired, which returns them to
@@ -351,30 +354,87 @@ const registerStaffRoutes = (app, getPool, options = {}) => {
             // Action name -> audit event type (the ENUM stores past-tense event names).
             const eventType = {confirm: "confirmed", ship: "shipped", deliver: "delivered", cancel: "cancelled"}[action];
             const event = {orderId: order.id, type: eventType, note: note || null, actorId: Number(staff.id), actorName: staff.name};
+            // Free-text the transition itself adds to the audit note (e.g. a re-acquired hold).
+            let autoNote = null;
 
             if (action === "confirm") {
                 if (order.status !== "pending") {
                     await connection.rollback();
                     return res.status(409).json({success: false, error: "Cette commande n'est plus en attente"});
                 }
-                // A hold that already lapsed must not be revived: the units may be gone.
                 const [[expiry]] = await connection.execute(
-                    "SELECT (reservation_expires_at IS NULL OR reservation_expires_at > UTC_TIMESTAMP()) AS ok\n                     FROM shop_orders WHERE id = ?",
+                    "SELECT (reservation_expires_at IS NULL OR reservation_expires_at > UTC_TIMESTAMP()) AS ok FROM shop_orders WHERE id = ?",
                     [order.id]
                 );
-                if (!Number(expiry.ok)) {
-                    await connection.rollback();
-                    return res.status(409).json({
-                        success: false,
-                        code: "HOLD_EXPIRED",
-                        error: "La réservation de stock a expiré : la commande va être annulée"
-                    });
-                }
-                // Freeze the hold: confirmed orders keep their units until delivered or cancelled.
-                await connection.execute(
-                    "UPDATE shop_stock_reservations SET expires_at = ? WHERE order_id = ? AND status = 'reserved'",
-                    [FROZEN_HOLD_UNTIL, order.id]
+                const holdAlive = Number(expiry.ok) === 1;
+                const [items] = await connection.execute(
+                    "SELECT product_id, quantity FROM shop_order_items WHERE order_id = ? ORDER BY product_id",
+                    [order.id]
                 );
+                // Units needed per product, in ascending product id order.
+                const wanted = new Map();
+                for (const item of items) {
+                    const id = Number(item.product_id);
+                    wanted.set(id, (wanted.get(id) || 0) + Number(item.quantity));
+                }
+
+                if (holdAlive) {
+                    // Freeze the hold: confirmed orders keep their units until delivered or cancelled.
+                    await connection.execute(
+                        "UPDATE shop_stock_reservations SET expires_at = ? WHERE order_id = ? AND status = 'reserved'",
+                        [FROZEN_HOLD_UNTIL, order.id]
+                    );
+                } else {
+                    // The hold lapsed and its units went back on sale (the expiry worker releases them
+                    // but keeps the order pending). Confirm only if every line is still available:
+                    // lock the product rows in ascending id order, exactly like checkout does.
+                    const productIds = [...wanted.keys()].sort((a, b) => a - b);
+                    const unavailable = [];
+                    if (productIds.length > 0) {
+                        const marks = productIds.map(() => "?").join(",");
+                        const [products] = await connection.execute(
+                            `SELECT id, remaining_stock FROM products WHERE id IN (${marks}) ORDER BY id FOR UPDATE`,
+                            productIds
+                        );
+                        const stockById = new Map(products.map((row) => [Number(row.id), Number(row.remaining_stock) || 0]));
+                        // Units held by other live orders: running pending holds + frozen confirmed ones.
+                        const [reservedRows] = await connection.execute(
+                            `SELECT product_id, SUM(quantity) AS reserved FROM shop_stock_reservations
+                             WHERE product_id IN (${marks}) AND status = 'reserved' AND expires_at > UTC_TIMESTAMP()
+                               AND order_id <> ?
+                             GROUP BY product_id`,
+                            [...productIds, order.id]
+                        );
+                        const reservedByOthers = new Map(
+                            reservedRows.map((row) => [Number(row.product_id), Number(row.reserved) || 0])
+                        );
+                        for (const [id, quantity] of wanted) {
+                            const available = Math.max(0, (stockById.get(id) || 0) - (reservedByOthers.get(id) || 0));
+                            if (available < quantity) {
+                                unavailable.push({product_id: id, requested: quantity, available});
+                            }
+                        }
+                    }
+                    if (unavailable.length > 0) {
+                        await connection.rollback();
+                        return res.status(409).json({
+                            success: false,
+                            code: "STOCK_GONE",
+                            error: "Stock insuffisant : la réservation a expiré et certains articles ne sont plus disponibles",
+                            unavailable
+                        });
+                    }
+                    // Re-acquire the units as frozen holds so nothing else can take them.
+                    await connection.execute("DELETE FROM shop_stock_reservations WHERE order_id = ?", [order.id]);
+                    for (const [productId, quantity] of wanted) {
+                        await connection.execute(
+                            `INSERT INTO shop_stock_reservations (order_id, product_id, quantity, status, expires_at)
+                             VALUES (?, ?, ?, 'reserved', ?)`,
+                            [order.id, productId, quantity, FROZEN_HOLD_UNTIL]
+                        );
+                    }
+                    autoNote = "Réservation expirée : stock revérifié et bloqué à nouveau";
+                }
                 await connection.execute(
                     "UPDATE shop_orders SET status = 'confirmed', reservation_expires_at = NULL WHERE id = ?",
                     [order.id]
@@ -434,6 +494,7 @@ const registerStaffRoutes = (app, getPool, options = {}) => {
                 return res.status(400).json({success: false, error: "Action inconnue"});
             }
 
+            event.note = [note, autoNote].filter(Boolean).join(" — ") || null;
             await recordOrderEvent(connection, event);
             await connection.commit();
             // Any stock change (deliver) or status change can alter what the storefront shows.

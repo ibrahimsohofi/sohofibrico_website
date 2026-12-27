@@ -1,6 +1,6 @@
 import { ArrowRight, ClipboardList, MessageCircle, ShoppingBag, Store, Truck } from "lucide-react";
 import { useMemo } from "react";
-import { HelpIndex, InfoHead, Rich, ViewLink, pageMeta, useInfoVars } from "../components/InfoKit";
+import { HelpIndex, InfoHead, Rich, ViewLink, pageMeta, plainText, useInfoVars } from "../components/InfoKit";
 import { Kicker, Stamp } from "../components/Primitives";
 import { Barcode } from "../components/ProductVisual";
 import { ABOUT } from "../lib/content";
@@ -19,9 +19,9 @@ const SERVICE_ICONS = [ShoppingBag, Truck, Store, ClipboardList];
 export function AboutPage() {
   const { t, lang, products, categories, goCatalog } = useShop();
   const info = pageMeta(t).about;
-  useDocumentTitle(info.docTitle);
   const copy = ABOUT[lang];
   const vars = useInfoVars();
+  useDocumentTitle(info.docTitle, plainText(copy.lede, vars));
   const wa = whatsappUrl(t.composedIntro);
 
   const loaded = products.length > 0;

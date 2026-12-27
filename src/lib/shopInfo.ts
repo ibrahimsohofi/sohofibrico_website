@@ -27,6 +27,23 @@ const cityFr = read("VITE_SHOP_CITY", "Casablanca");
 const cityAr = read("VITE_SHOP_CITY_AR", "الدار البيضاء");
 const address = read("VITE_SHOP_ADDRESS");
 
+/**
+ * Opening hours from VITE_SHOP_HOURS: rows separated by ";" (or newlines), each
+ * "Lun–Ven|الإثنين–الجمعة|08:00–19:00". The Arabic label is optional; a time of "fermé"
+ * marks the row as closed. Empty value -> [] so the Contact page shows its "à compléter" blank.
+ */
+const parseHours = (raw: string): OpeningHours[] => {
+  const rows: OpeningHours[] = [];
+  for (const rawEntry of raw.split(/[;\n]/)) {
+    const entry = rawEntry.trim();
+    if (!entry) continue;
+    const [fr = "", ar = "", time = ""] = entry.split("|").map((part) => part.trim());
+    if (!fr || !time) continue;
+    rows.push({ days: { fr, ar: ar || fr }, time, closed: /^(ferm|مغلق|closed)/i.test(time) });
+  }
+  return rows;
+};
+
 export const SHOP = {
   brand,
   /** Raison sociale, e.g. "SOHOFI BRICO SARL". */
@@ -62,9 +79,9 @@ export const SHOP = {
     [brand, address, cityFr, "Maroc"].filter(Boolean).join(", "),
   ),
   /** Leave empty until the real schedule is known: the page shows a blank. */
-  hours: [] as OpeningHours[],
+  hours: parseHours(read("VITE_SHOP_HOURS")),
   /** Year the shop opened (also used on the Home page). */
-  founded: 1998,
+  founded: Number(read("VITE_SHOP_FOUNDED", "1998")) || 1998,
   /** Date shown as "last updated" on the legal pages (ISO yyyy-mm-dd). */
   legalUpdated: "2026-12-25",
 };

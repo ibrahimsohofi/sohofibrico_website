@@ -159,9 +159,15 @@ export function CatalogPage() {
     categoryName,
     getCategory,
   } = useShop();
-  useDocumentTitle(t.titleCatalog);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [limit, setLimit] = useState(PAGE);
+
+  // Head metadata: the active aisle's own copy, else the catalogue baseline.
+  const activeCat = filters.category !== "all" ? getCategory(Number(filters.category)) : undefined;
+  const categoryLede = activeCat
+    ? (lang === "ar" ? activeCat.description_ar || activeCat.description : activeCat.description) || ""
+    : "";
+  useDocumentTitle(t.titleCatalog, categoryLede || `${t.catalogue} — ${t.heroSub}`);
 
   // Show the first page again whenever the filters change.
   const filterKey = filtersToSearch(filters);
@@ -211,10 +217,9 @@ export function CatalogPage() {
     return list;
   }, [scoped, filters.category, filters.sort, query, lang]);
 
-  const activeCat = filters.category !== "all" ? getCategory(Number(filters.category)) : undefined;
   const aisle = activeCat ? aisleStyle(activeCat.id) : null;
   const AisleIcon = aisle?.icon;
-  const description = activeCat ? (lang === "ar" ? activeCat.description_ar || activeCat.description : activeCat.description) : "";
+  const description = categoryLede;
   const shown = Math.min(limit, results.length);
 
   const chips: { key: string; label: string; clear: () => void }[] = [];

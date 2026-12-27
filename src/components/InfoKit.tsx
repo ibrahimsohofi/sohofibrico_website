@@ -16,7 +16,16 @@ import { Fragment, type MouseEvent, type ReactNode, useMemo } from "react";
 import { type Block, FIELD_LABELS, type FieldKey } from "../lib/content";
 import { useShop } from "../lib/context";
 import type { Dict, Lang } from "../lib/i18n";
-import { AUTH_PATHS, type AuthView, type InfoView, PAGE_PATHS, type View, integer, money } from "../lib/shop";
+import {
+  AUTH_PATHS,
+  type AuthView,
+  type InfoView,
+  PAGE_PATHS,
+  type View,
+  freeDeliveryFrom,
+  integer,
+  money,
+} from "../lib/shop";
 import { SHOP, telHref } from "../lib/shopInfo";
 import { Kicker } from "./Primitives";
 import { Barcode } from "./ProductVisual";
@@ -55,6 +64,17 @@ export function useInfoVars(): InfoVars {
     const amount = (value: number | undefined) =>
       value === undefined ? undefined : `${money(value)} ${t.currency}`;
     const loaded = products.length > 0;
+    // A threshold of 0 means the shop never offers free delivery (same rule as
+    // the API): the "offerte dès …" clause is then dropped from the prose.
+    const freeNow = freeDeliveryFrom(settings);
+    const freeClause =
+      settings === undefined
+        ? undefined
+        : freeNow > 0
+          ? lang === "ar"
+            ? `، ومجاناً ابتداءً من ${amount(freeNow)} من المشتريات`
+            : `, offerte dès ${amount(freeNow)} d’achats`
+          : "";
     return {
       brand: SHOP.brand,
       legalName: SHOP.legalName,
@@ -74,7 +94,8 @@ export function useInfoVars(): InfoVars {
       host: SHOP.host,
       site: typeof window === "undefined" ? "" : window.location.hostname,
       fee: amount(settings?.delivery_fee),
-      freeFrom: amount(settings?.free_delivery_from),
+      freeFrom: freeNow > 0 ? amount(freeNow) : undefined,
+      freeClause,
       maxQty: settings ? integer(settings.max_quantity_per_line || 200) : undefined,
       refs: loaded ? integer(products.length) : undefined,
       aisles: loaded ? String(categories.filter((c) => c.count > 0).length) : undefined,
@@ -143,6 +164,8 @@ export function ViewLink({
 const TOKEN = /\{(\w+)\}|\[([^\]]+)\]\((\w+)\)|\*\*(.+?)\*\*/g;
 
 function VarValue({ name, value }: { name: string; value: string | undefined }) {
+  // `freeClause` is an optional sentence fragment: empty means "omit", not "to fill in".
+  if (name === "freeClause") return value ? <>{value}</> : null;
   if (value === undefined) return <span className="info-pending">…</span>;
   if (!value) return <Blank />;
   if (name === "phone") {

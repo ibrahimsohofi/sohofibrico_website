@@ -3,6 +3,19 @@
 Audit of the repository as of 2026-12-25 (commit `92357d4`). Items are grouped by priority.
 File references use `path:line`.
 
+> **Status update.** Several gaps below were closed after that audit:
+> - §1.1 auto-cancel: a lapsed hold now releases its units but keeps the order `pending`; confirming from `/equipe` re-checks stock under row locks (`409 STOCK_GONE` when gone). `SHOP_AUTO_CANCEL_PENDING=1` restores the old auto-cancel.
+> - §1.2 staff alerts: `SHOP_STAFF_ALERT_EMAIL` / `SHOP_STAFF_ALERT_WHATSAPP` receive a new-order alert (always logged as `[nouvelle commande] …`); the customer also gets an order-received message.
+> - §1.3 staff back office: `/equipe`, staff auth, queue, transitions and audit trail are implemented.
+> - §1.4 standalone schema + `scripts/seed-dev.js` exist; the API runs locally with MySQL 8.4.
+> - §2: `bun run catalog` path fixed (defaults to the live API), free-delivery parity fixed, 404 page added, `react-grab` removed.
+> - §7: error boundary, per-page metadata (description/OG/canonical/hreflang), Product JSON-LD, `robots.txt` and `sitemap.xml` added (`bun run sitemap`).
+> - §8: `helmet` + JSON request logging added; `backend/Dockerfile`, `DEPLOYMENT.md` and `bun run preflight` cover deployment.
+>
+> Still open: product photos on the API host (§1.5), real legal identifiers (§3), Arabic catalogue copy (§3),
+> message provider keys (§3), the Products Manager till integration (§6 note), shared rate-limit storage,
+> CI/frontend tests and the nice-to-have features in §5.
+
 ---
 
 ## 1. Launch blockers

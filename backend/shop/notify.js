@@ -5,6 +5,9 @@
 //             RESEND_API_BASE overrides https://api.resend.com (tests / proxy)
 //   WhatsApp  SHOP_WHATSAPP_WEBHOOK_URL: POSTed {kind, to, phone, text, ...}, so any gateway that
 //             turns JSON into a WhatsApp message (Cloud API template, 360dialog, Twilio) fits
+//   staff     SHOP_STAFF_ALERT_EMAIL (comma-separated inboxes) and SHOP_STAFF_ALERT_WHATSAPP
+//             (comma-separated Moroccan numbers): where a new online order is announced. The
+//             same alert is always written to the API log, so nothing is lost without providers.
 //
 // Nothing here throws for an unconfigured channel: callers get {ok:false, reason:"not_configured"}
 // and decide what to tell staff. Network / provider failures are logged and reported, never thrown.
@@ -12,6 +15,15 @@ const {normalisePhone} = require("./phone");
 
 const RESEND_DEFAULT_BASE = "https://api.resend.com";
 const CURRENCY_LABEL = "DH";
+const DEFAULT_NOTIFY_TIMEOUT_MS = 8000;
+
+/** Abort a slow provider call so checkout never hangs on a stuck gateway. */
+const providerSignal = (env = process.env) => {
+    const ms = Number(env.SHOP_NOTIFY_TIMEOUT_MS) || DEFAULT_NOTIFY_TIMEOUT_MS;
+    return typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+        ? AbortSignal.timeout(Math.max(1000, Math.min(30000, ms)))
+        : undefined;
+};
 
 const emailFrom = (env = process.env) => String(env.SHOP_EMAIL_FROM || env.SHOP_RESET_FROM || "").trim();
 
@@ -42,6 +54,7 @@ const sendEmail = async ({to, subject, text, html}, env = process.env) => {
                 "Content-Type": "application/json",
                 Authorization: `Bearer ${String(env.RESEND_API_KEY).trim()}`
             },
+            signal: providerSignal(env),
             body: JSON.stringify({from: emailFrom(env), to: [to], subject, text, html: html || text})
         });
         if (response.ok) return {ok: true};
@@ -49,7 +62,7 @@ const sendEmail = async ({to, subject, text, html}, env = process.env) => {
         return {ok: false, reason: `http_${response.status}`};
     } catch (error) {
         console.error("E-mail send failed:", error.message);
-        return {ok: false, reason: "network"};
+        return {ok: false, reason: error.name === "TimeoutError" ? "timeout" : "network"};
     }
 };
 
@@ -66,6 +79,7 @@ const sendWhatsapp = async ({to, text, kind, data = {}}, env = process.env) => {
         const response = await fetch(webhook, {
             method: "POST",
             headers: {"Content-Type": "application/json"},
+            signal: providerSignal(env),
             body: JSON.stringify({
                 kind,
                 to: e164,
@@ -80,7 +94,7 @@ const sendWhatsapp = async ({to, text, kind, data = {}}, env = process.env) => {
         return {ok: false, reason: `http_${response.status}`};
     } catch (error) {
         console.error("WhatsApp gateway failed:", error.message);
-        return {ok: false, reason: "network"};
+        return {ok: false, reason: error.name === "TimeoutError" ? "timeout" : "network"};
     }
 };
 
@@ -140,6 +154,15 @@ const orderStatusCopy = (order, status, env = process.env) => {
                 subject: `سهوفي بريكو — تم تسليم طلبك ${number}`,
                 lines: [`مرحباً ${name}،`, `تم تسليم طلبك ${number} (${total}).`, "شكراً لثقتك."]
             },
+            created: {
+                subject: `سهوفي بريكو — تم استلام طلبك ${number}`,
+                lines: [
+                    `مرحباً ${name}،`,
+                    `لقد استلمنا طلبك ${number} (${total}).`,
+                    pickup ? "سيتصل بك فريقنا لتأكيده، ويمكنك استلامه من المتجر." : `سيتصل بك فريقنا لتأكيده وسيتم توصيله إلى: ${where}.`,
+                    "يمكنك تتبع حالة الطلب في أي وقت من رابط التتبع أدناه."
+                ]
+            },
             cancelled: {
                 subject: `سهوفي بريكو — تم إلغاء طلبك ${number}`,
                 lines: [
@@ -175,6 +198,17 @@ const orderStatusCopy = (order, status, env = process.env) => {
             subject: `SOHOFI BRICO — Votre commande ${number} est livrée`,
             lines: [`Bonjour ${name},`, `Votre commande ${number} (${total}) a bien été livrée.`, "Merci pour votre confiance."]
         },
+        created: {
+            subject: `SOHOFI BRICO — Nous avons bien reçu votre commande ${number}`,
+            lines: [
+                `Bonjour ${name},`,
+                `Nous avons bien reçu votre commande ${number} (${total}).`,
+                pickup
+                    ? "Notre équipe vous contacte pour la confirmer ; vous pourrez la retirer en magasin."
+                    : `Notre équipe vous contacte pour la confirmer. Livraison prévue à : ${where}.`,
+                "Vous pouvez suivre son statut à tout moment depuis le lien ci-dessous."
+            ]
+        },
         cancelled: {
             subject: `SOHOFI BRICO — Votre commande ${number} a été annulée`,
             lines: [
@@ -209,19 +243,109 @@ const notifyOrderStatus = async (order, status, env = process.env) => {
         );
         outcomes.push({channel: "whatsapp", ok: result.ok, to: order.customer_phone, reason: result.reason});
     }
+    // Development fallback: without any provider the copy goes to the API log instead of
+    // silently disappearing, so a local run shows exactly what the customer would receive.
+    if (outcomes.length === 0) {
+        console.log(`[message client non envoyé — aucun canal configuré] ${copy.subject}\n${copy.text}`);
+    }
     return outcomes;
 };
 
 /** One-line audit note describing a delivery outcome (recorded as a `notified` order event). */
 const outcomeNote = (outcome) => {
     const target = outcome.channel === "email" ? "E-mail" : "WhatsApp";
-    if (outcome.ok) return `${target} envoyé au client (${outcome.to})`;
+    const prefix = outcome.staff ? "Alerte équipe — " : "";
+    if (outcome.ok) return `${prefix}${target} envoyé ${outcome.staff ? "à l'équipe" : "au client"} (${outcome.to})`;
     const reasons = {
         not_configured: "canal non configuré",
         invalid_phone: "numéro invalide",
-        network: "réseau indisponible"
+        network: "réseau indisponible",
+        timeout: "délai dépassé"
     };
-    return `${target} NON envoyé (${reasons[outcome.reason] || outcome.reason || "erreur"})`;
+    return `${prefix}${target} NON envoyé (${reasons[outcome.reason] || outcome.reason || "erreur"})`;
+};
+
+/* ---------------- staff alerts ---------------- */
+
+const listEnv = (value) =>
+    String(value || "")
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean);
+
+/** Inboxes told about every new online order (SHOP_STAFF_ALERT_EMAIL, comma-separated). */
+const staffAlertEmails = (env = process.env) => listEnv(env.SHOP_STAFF_ALERT_EMAIL);
+/** Moroccan phone numbers alerted on WhatsApp (SHOP_STAFF_ALERT_WHATSAPP, comma-separated). */
+const staffAlertPhones = (env = process.env) => listEnv(env.SHOP_STAFF_ALERT_WHATSAPP);
+
+/** New-order alert copy for the shop team (internal, French) plus a compact WhatsApp version. */
+const newOrderAlertCopy = (order, env = process.env) => {
+    const origin = String(env.SHOP_STOREFRONT_URL || "http://localhost:5176").replace(/\/+$/, "");
+    const boardUrl = `${origin}/equipe`;
+    const pickup = order.delivery_method === "pickup" || order.delivery?.method === "pickup";
+    const where = pickup ? "Retrait en magasin" : [order.address, order.delivery?.address, order.city, order.delivery?.city]
+        .filter(Boolean)
+        .filter((part, index, list) => list.indexOf(part) === index)
+        .join(", ") || "Livraison à confirmer";
+    const number = order.order_number;
+    const total = money(order.total);
+    const items = Array.isArray(order.items) ? order.items : [];
+    const contact = [order.customer_phone, order.customer_email].filter(Boolean).join(" · ");
+    const lines = [
+        `Nouvelle commande en ligne ${number} — ${total}`,
+        `Client : ${order.customer_name || "—"}${contact ? ` (${contact})` : ""}`,
+        `${pickup ? "Retrait" : "Livraison"} : ${where}`,
+        ...(items.length ? ["", "Articles :", ...items.map((item) => `- ${item.quantity} × ${item.name}`)] : []),
+        ...(order.notes ? ["", `Note du client : ${order.notes}`] : []),
+        "",
+        `À traiter dans le back office : ${boardUrl}`,
+        "Confirmez la commande pour bloquer le stock ; une commande non confirmée libère ses unités après expiration de la réservation."
+    ];
+    const text = lines.join("\n");
+    const whatsappText = [
+        `Nouvelle commande ${number} — ${total}`,
+        `${order.customer_name || "Client"} · ${order.customer_phone || ""}`.trim(),
+        where
+    ].join("\n");
+    return {
+        subject: `Nouvelle commande ${number} — ${total}`,
+        text,
+        html: htmlShell(lines, boardUrl),
+        whatsappText,
+        logLine: `[nouvelle commande] ${number} · ${total} · ${order.customer_name || "—"} · ${where}`
+    };
+};
+
+/**
+ * Announce a new online order to the shop team: e-mail inboxes, WhatsApp numbers and always the
+ * API log. Never throws; returns every configured-channel outcome so it can be audited.
+ * @returns {Promise<Array<{channel:"email"|"whatsapp", ok:boolean, to:string, reason?:string, staff:true}>>}
+ */
+const notifyNewOrder = async (order, env = process.env) => {
+    const copy = newOrderAlertCopy(order, env);
+    console.log(copy.logLine);
+    const outcomes = [];
+    if (emailConfigured(env)) {
+        for (const to of staffAlertEmails(env)) {
+            const result = await sendEmail({to, subject: copy.subject, text: copy.text, html: copy.html}, env);
+            outcomes.push({channel: "email", ok: result.ok, to, reason: result.reason, staff: true});
+        }
+    }
+    if (whatsappConfigured(env)) {
+        for (const to of staffAlertPhones(env)) {
+            const result = await sendWhatsapp(
+                {
+                    to,
+                    text: copy.whatsappText,
+                    kind: "staff_alert",
+                    data: {order_number: order.order_number, status: order.status || "pending", staff: true}
+                },
+                env
+            );
+            outcomes.push({channel: "whatsapp", ok: result.ok, to, reason: result.reason, staff: true});
+        }
+    }
+    return outcomes;
 };
 
 module.exports = {
@@ -235,6 +359,10 @@ module.exports = {
     sendWhatsapp,
     orderStatusCopy,
     notifyOrderStatus,
+    staffAlertEmails,
+    staffAlertPhones,
+    newOrderAlertCopy,
+    notifyNewOrder,
     outcomeNote,
     escapeHtml,
     htmlShell

@@ -20,7 +20,7 @@
 const {randomInt, createHash} = require("node:crypto");
 const {buildCatalog, shopSettings, deliveryFeeFor, round2, isSellable, toShopProduct} = require("./catalogRules");
 const {EMAIL_PATTERN, normaliseEmail, resolveCustomer} = require("./customerAuth");
-const {notifyOrderStatus, outcomeNote} = require("./notify");
+const {notifyOrderStatus, notifyNewOrder, outcomeNote} = require("./notify");
 const {normalisePhone} = require("./phone");
 
 const ORDER_STATUSES = ["pending", "confirmed", "shipped", "delivered", "cancelled"];
@@ -38,6 +38,13 @@ const ACCOUNT_ORDERS_RATE_LIMIT = {windowMs: 10 * 60 * 1000, max: 60};
 const CANCEL_RATE_LIMIT = {windowMs: 10 * 60 * 1000, max: 10};
 const EXPIRY_BATCH_SIZE = 100;
 const EXPIRY_INTERVAL_MS = 30 * 1000;
+
+/**
+ * Whether an expired stock hold also cancels its pending order (SHOP_AUTO_CANCEL_PENDING=1).
+ * Off by default: with the /equipe back office, a lapsed hold should release its units but leave
+ * the order pending so the team can still confirm it after re-checking stock.
+ */
+const autoCancelPending = (env = process.env) => String(env.SHOP_AUTO_CANCEL_PENDING ?? "0").trim() === "1";
 
 const ensureShopTables = async (pool) => {
     await pool.execute(`
@@ -207,16 +214,22 @@ const asUtcIso = (value) => {
 };
 
 /** Expire due pending orders and their holds atomically. Live-availability checks also filter by UTC expiry. */
-const expireShopReservations = async (pool, batchSize = EXPIRY_BATCH_SIZE) => {
+const expireShopReservations = async (pool, batchSize = EXPIRY_BATCH_SIZE, options = {}) => {
+    const env = options.env ?? process.env;
+    const cancelOrder = autoCancelPending(env);
     const limit = Math.min(1000, Math.max(1, Math.trunc(Number(batchSize) || EXPIRY_BATCH_SIZE)));
     const connection = await pool.getConnection();
     try {
         await connection.beginTransaction();
+        // Only orders that still hold at least one reserved row are due: once the hold has been
+        // released, the same order is not selected again on the next pass.
         const [orders] = await connection.execute(
-            `SELECT id FROM shop_orders
-             WHERE status = 'pending' AND reservation_expires_at IS NOT NULL
-               AND reservation_expires_at <= UTC_TIMESTAMP()
-             ORDER BY reservation_expires_at, id
+            `SELECT o.id FROM shop_orders o
+             WHERE o.status = 'pending' AND o.reservation_expires_at IS NOT NULL
+               AND o.reservation_expires_at <= UTC_TIMESTAMP()
+               AND EXISTS (SELECT 1 FROM shop_stock_reservations r
+                           WHERE r.order_id = o.id AND r.status = 'reserved')
+             ORDER BY o.reservation_expires_at, o.id
              LIMIT ? FOR UPDATE SKIP LOCKED`,
             [limit]
         );
@@ -225,11 +238,20 @@ const expireShopReservations = async (pool, batchSize = EXPIRY_BATCH_SIZE) => {
                 "UPDATE shop_stock_reservations SET status = 'expired' WHERE order_id = ? AND status = 'reserved' AND expires_at <= UTC_TIMESTAMP()",
                 [order.id]
             );
-            await connection.execute(
-                "UPDATE shop_orders SET status = 'cancelled' WHERE id = ? AND status = 'pending' AND reservation_expires_at <= UTC_TIMESTAMP()",
-                [order.id]
-            );
-            await recordOrderEvent(connection, {orderId: order.id, type: "expired", note: "Stock hold expired"});
+            if (cancelOrder) {
+                await connection.execute(
+                    "UPDATE shop_orders SET status = 'cancelled' WHERE id = ? AND status = 'pending' AND reservation_expires_at <= UTC_TIMESTAMP()",
+                    [order.id]
+                );
+                await recordOrderEvent(connection, {orderId: order.id, type: "expired", note: "Stock hold expired"});
+            } else {
+                // Units return to sale, the order stays pending for the team to confirm or cancel.
+                await recordOrderEvent(connection, {
+                    orderId: order.id,
+                    type: "expired",
+                    note: "Réservation de stock expirée — unités remises en vente, commande maintenue en attente"
+                });
+            }
         }
         await connection.commit();
         return orders.length;
@@ -652,6 +674,29 @@ const registerShopRoutes = (app, getPool, options = {}) => {
             const saved = await loadOrder(pool, "id = ?", [insertId]);
             console.log(`New online COD order ${number}: ${lines.length} line(s), ${total} MAD; hold expires ${expiresAt} UTC`);
             res.status(201).json({success: true, order: saved});
+
+            // Announce the order after the response so a slow provider never delays checkout:
+            // the customer gets a receipt message, the team gets a new-order alert. Every outcome
+            // is appended to the order's audit trail; failures are logged and never rethrown.
+            // publicOrder() hides contact fields, so the message copy is built from the saved request.
+            announceNewOrder(pool, insertId, {
+                order_number: saved.order_number,
+                status: saved.status,
+                customer_name: order.name,
+                customer_phone: order.phone,
+                customer_email: order.email,
+                language: order.language,
+                delivery_method: order.method,
+                city: order.city,
+                address: order.address,
+                notes: order.notes,
+                subtotal,
+                delivery_fee: deliveryFee,
+                total,
+                items: saved.items
+            }).catch((error) => {
+                console.error("New order notification error:", error.message);
+            });
         } catch (error) {
             if (connection) {
                 try { await connection.rollback(); } catch { /* already rolled back */ }
@@ -664,6 +709,28 @@ const registerShopRoutes = (app, getPool, options = {}) => {
     });
 
     // The signed-in shopper's own orders, newest first. Guest orders are never listed here.
+    /** Customer receipt message + team new-order alert, audited on the order. Never throws. */
+    const announceNewOrder = async (pool, orderId, order) => {
+        const outcomes = [];
+        try {
+            outcomes.push(...(await notifyOrderStatus(order, "created", env())));
+        } catch (error) {
+            console.error("Order created notification error:", error.message);
+        }
+        try {
+            outcomes.push(...(await notifyNewOrder(order, env())));
+        } catch (error) {
+            console.error("Staff new-order alert error:", error.message);
+        }
+        for (const outcome of outcomes) {
+            try {
+                await recordOrderEvent(pool, {orderId, type: "notified", note: outcomeNote(outcome)});
+            } catch (error) {
+                console.error("Order notified event error:", error.message);
+            }
+        }
+    };
+
     app.get("/api/shop/orders", async (req, res) => {
         const pool = getPool();
         try {
@@ -861,5 +928,6 @@ module.exports = {
     asUtcDateTime,
     asUtcIso,
     ORDER_STATUSES,
+    autoCancelPending,
     EXPIRY_INTERVAL_MS
 };

@@ -9,7 +9,9 @@
  *
  * Variables: brand, legalName, legalForm, capital, director, address, city,
  * country, rc, ice, taxId, patente, cndp, phone, email, host, site, fee,
- * freeFrom, maxQty, refs, aisles, founded, years, updated.
+ * freeFrom, freeClause, maxQty, refs, aisles, founded, years, updated.
+ * `freeClause` is the optional "offerte dès … d’achats" fragment: it is empty
+ * when the shop never offers free delivery (see `useInfoVars`).
  *
  * Section ids must be identical in both languages (they are used as anchors).
  */
@@ -298,7 +300,7 @@ const termsFr: InfoDoc = {
       title: "Prix",
       blocks: [
         p(
-          "Les prix sont indiqués en dirhams marocains (DH), toutes taxes comprises. Les frais de livraison sont affichés séparément avant la confirmation : {fee} pour une livraison au Maroc, offerte dès {freeFrom} d’achats. Le retrait en magasin est gratuit.",
+          "Les prix sont indiqués en dirhams marocains (DH), toutes taxes comprises. Les frais de livraison sont affichés séparément avant la confirmation : {fee} pour une livraison au Maroc{freeClause}. Le retrait en magasin est gratuit.",
         ),
         p(
           "Le prix facturé est celui affiché et confirmé au moment de la commande. Lors de la validation, prix et stock sont recalculés par notre serveur : si un montant a changé, le nouveau total vous est présenté et doit être confirmé avant tout enregistrement.",
@@ -431,7 +433,7 @@ const termsAr: InfoDoc = {
       title: "الأسعار",
       blocks: [
         p(
-          "الأسعار معروضة بالدرهم المغربي، شاملة لجميع الرسوم. تُعرض مصاريف التوصيل بشكل منفصل قبل التأكيد: {fee} للتوصيل داخل المغرب، ومجاناً ابتداءً من {freeFrom} من المشتريات. الاستلام من المتجر مجاني.",
+          "الأسعار معروضة بالدرهم المغربي، شاملة لجميع الرسوم. تُعرض مصاريف التوصيل بشكل منفصل قبل التأكيد: {fee} للتوصيل داخل المغرب{freeClause}. الاستلام من المتجر مجاني.",
         ),
         p(
           "السعر المفوتر هو المعروض والمؤكَّد لحظة الطلب. عند التأكيد يعيد خادمنا حساب الأسعار والمخزون: إذا تغيّر أي مبلغ، يُعرض عليك المجموع الجديد ويجب تأكيده قبل تسجيل الطلب.",
@@ -1012,7 +1014,7 @@ export const FAQ: Record<Lang, FaqGroup[]> = {
           id: "frais",
           q: "Combien coûte la livraison ?",
           a: [
-            p("{fee} par commande, et offerte dès {freeFrom} d’achats. Le montant exact est affiché dans le panier avant la confirmation."),
+            p("{fee} par commande{freeClause}. Le montant exact est affiché dans le panier avant la confirmation."),
           ],
         },
         {
@@ -1218,7 +1220,7 @@ export const FAQ: Record<Lang, FaqGroup[]> = {
         {
           id: "frais",
           q: "كم تكلف خدمة التوصيل؟",
-          a: [p("{fee} للطلب، ومجاناً ابتداءً من {freeFrom} من المشتريات. يظهر المبلغ الدقيق في السلة قبل التأكيد.")],
+          a: [p("{fee} للطلب{freeClause}. يظهر المبلغ الدقيق في السلة قبل التأكيد.")],
         },
         {
           id: "delais",
@@ -1364,7 +1366,7 @@ export const ABOUT: Record<Lang, AboutContent> = {
     serviceTitle: "Ce que nous faisons pour vous",
     services: [
       { title: "Commande en ligne", text: "{refs} références consultables, commandées en quelques clics, sans compte." },
-      { title: "Livraison au Maroc", text: "{fee} par commande, offerte dès {freeFrom} d’achats." },
+      { title: "Livraison au Maroc", text: "{fee} par commande{freeClause}." },
       { title: "Retrait gratuit", text: "Votre commande préparée et mise de côté à notre comptoir de {city}." },
       { title: "Devis professionnels", text: "Listes de chantier, quantités, délais : on chiffre et on prépare." },
     ],
@@ -1394,7 +1396,7 @@ export const ABOUT: Record<Lang, AboutContent> = {
     serviceTitle: "ما نقدمه لك",
     services: [
       { title: "الطلب عبر الإنترنت", text: "{refs} مرجعاً متاحاً للتصفح، تطلبها بنقرات قليلة ودون حساب." },
-      { title: "التوصيل داخل المغرب", text: "{fee} للطلب، ومجاناً ابتداءً من {freeFrom} من المشتريات." },
+      { title: "التوصيل داخل المغرب", text: "{fee} للطلب{freeClause}." },
       { title: "استلام مجاني", text: "طلبك محضّر ومحفوظ لك في متجرنا بـ{city}." },
       { title: "عروض أسعار للمهنيين", text: "لوائح الأوراش، الكميات، الآجال: نحسب ونحضّر." },
     ],

@@ -15,7 +15,7 @@ const QUICK: LinkView[] = ["orders", "faq", "contact", "returns"];
  */
 export function NotFoundPage() {
   const { t, nav, goCatalog } = useShop();
-  useDocumentTitle(t.titlePageNotFound);
+  useDocumentTitle(t.titlePageNotFound, t.notFoundPageText);
   const meta = pageMeta(t);
   const path = typeof location === "undefined" ? "/" : decodeURIComponent(location.pathname);
 

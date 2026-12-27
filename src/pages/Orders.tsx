@@ -19,7 +19,16 @@ import { VerificationPanel } from "../components/AuthShell";
 import { CopyButton, Kicker, StatusTimeline } from "../components/Primitives";
 import { Barcode } from "../components/ProductVisual";
 import { useDocumentTitle, useShop } from "../lib/context";
-import { API, LIVE_ORDERING, type Order, formatDate, money, normalisePhone, whatsappUrl } from "../lib/shop";
+import {
+  API,
+  LIVE_ORDERING,
+  type Order,
+  formatDate,
+  freeDeliveryFrom,
+  money,
+  normalisePhone,
+  whatsappUrl,
+} from "../lib/shop";
 import type { Dict } from "../lib/i18n";
 
 const STATUS_KEYS = ["pending", "confirmed", "shipped", "delivered", "cancelled"] as const;
@@ -557,10 +566,10 @@ export function OrdersPage() {
                 <Truck size={16} />
                 {settings ? fill(t.deliveryFrom, { fee: money(settings.delivery_fee) }) : t.deliverySub}
               </li>
-              {settings && (
+              {settings && freeDeliveryFrom(settings) > 0 && (
                 <li>
                   <Check size={16} />
-                  {fill(t.deliveryFreeFrom, { amount: money(settings.free_delivery_from) })}
+                  {fill(t.deliveryFreeFrom, { amount: money(freeDeliveryFrom(settings)) })}
                 </li>
               )}
               <li>

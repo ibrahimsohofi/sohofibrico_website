@@ -1,7 +1,15 @@
 import { ArrowRight, Banknote, MessageCircle, ShoppingBag, Trash2, Truck, X } from "lucide-react";
 import { aisleVars } from "../lib/catalogUi";
 import { useShop } from "../lib/context";
-import { LIVE_ORDERING, lineLimit, money, reference, round2, whatsappUrl } from "../lib/shop";
+import {
+  LIVE_ORDERING,
+  freeDeliveryFrom,
+  lineLimit,
+  money,
+  reference,
+  round2,
+  whatsappUrl,
+} from "../lib/shop";
 import { Dialog } from "./Dialog";
 import { Kicker, Price, QtyStepper } from "./Primitives";
 import { ProductVisual } from "./ProductVisual";
@@ -30,8 +38,9 @@ export function CartDrawer() {
   } = useShop();
   const close = () => setCartOpen(false);
   const total = round2(subtotal + deliveryFee);
-  const freeFrom = settings?.free_delivery_from ?? 0;
-  const progress = freeFrom > 0 ? Math.min(1, subtotal / freeFrom) : 1;
+  // 0 means the shop never offers free delivery (same rule as the API): no meter, no "offerte" copy.
+  const freeFrom = freeDeliveryFrom(settings);
+  const progress = freeFrom > 0 ? Math.min(1, subtotal / freeFrom) : 0;
   const left = round2(Math.max(0, freeFrom - subtotal));
   const stepperLabels = { increase: t.increase, decrease: t.decrease, qty: t.qty };
 
@@ -81,7 +90,7 @@ export function CartDrawer() {
         </div>
       ) : (
         <>
-          {settings && (
+          {settings && freeFrom > 0 && (
             <div className={`ship-meter${progress >= 1 ? " is-done" : ""}`}>
               <div className="ship-meter-text">
                 <Truck size={15} strokeWidth={2.2} />

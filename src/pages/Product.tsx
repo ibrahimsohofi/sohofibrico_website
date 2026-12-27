@@ -5,16 +5,83 @@ import { ProductGrid } from "../components/ProductCard";
 import { Barcode, ProductVisual } from "../components/ProductVisual";
 import { aisleStyle, aisleVars, productSpec, productSwatch } from "../lib/catalogUi";
 import { useDocumentTitle, useShop } from "../lib/context";
-import { type Product, isLowStock, lineLimit, money, normalize, reference, whatsappUrl } from "../lib/shop";
+import type { Dict, Lang } from "../lib/i18n";
+import { DEFAULT_IMAGE, absoluteUrl, applyJsonLd, applySeo, clearJsonLd } from "../lib/seo";
+import {
+  type Product,
+  freeDeliveryFrom,
+  imageUrl,
+  isLowStock,
+  lineLimit,
+  money,
+  normalize,
+  reference,
+  whatsappUrl,
+} from "../lib/shop";
+import { SHOP } from "../lib/shopInfo";
 
 const COLOUR_WORD = /\b(NOIR|BLANC|ROUGE|BLEU|VERT|JAUNE|GRIS|MARRON|ORANGE|DORE|OR|ARGENT|CHROME|INOX|BEIGE)\w*/i;
 
+/**
+ * Product copy in the shopper's language, or a generated sentence when the
+ * catalogue has no description (used for the meta description and JSON-LD).
+ */
+const productCopy = (
+  p: Product,
+  lang: Lang,
+  t: Dict,
+  fill: (text: string, values: Record<string, string | number>) => string,
+) => {
+  const own = ((lang === "ar" ? p.description_ar || p.description : p.description) || "").trim();
+  if (own) return own;
+  return fill(t.metaProductFallback, {
+    name: lang === "ar" && p.name_ar ? p.name_ar : p.name,
+    brand: p.brand || SHOP.brand,
+    price: money(p.price),
+  });
+};
+
 export function ProductPage() {
-  const { t, fill, productId, products, loading, catalogError, retryCatalog, productName, goCatalog, nav } = useShop();
+  const { t, fill, lang, productId, products, loading, catalogError, retryCatalog, productName, goCatalog, nav } =
+    useShop();
   const product = useMemo(() => products.find((p) => p.id === productId), [products, productId]);
-  useDocumentTitle(
-    product ? fill(t.titleProduct, { name: productName(product) }) : loading ? t.titleCatalog : t.titleNotFound,
-  );
+  const title = product
+    ? fill(t.titleProduct, { name: productName(product) })
+    : loading
+      ? t.titleCatalog
+      : t.titleNotFound;
+  const description = product
+    ? productCopy(product, lang, t, fill)
+    : loading
+      ? t.heroSub
+      : t.notFoundText;
+  useDocumentTitle(title, description);
+
+  // schema.org Product for rich results, plus og:type "product" while a product
+  // is shown; the JSON-LD block is removed as soon as the page is left.
+  useEffect(() => {
+    if (!product) return;
+    const path = `/produit/${product.id}`;
+    const image = imageUrl(product.image);
+    applySeo({ title, description, path, image: image || DEFAULT_IMAGE, type: "product" });
+    applyJsonLd("product-jsonld", {
+      "@context": "https://schema.org",
+      "@type": "Product",
+      name: lang === "ar" && product.name_ar ? product.name_ar : product.name,
+      description,
+      sku: reference(product.id),
+      ...(product.brand ? { brand: { "@type": "Brand", name: product.brand } } : {}),
+      ...(image ? { image: [image] } : {}),
+      offers: {
+        "@type": "Offer",
+        priceCurrency: "MAD",
+        price: product.price,
+        availability: product.stock > 0 ? "https://schema.org/InStock" : "https://schema.org/OutOfStock",
+        url: absoluteUrl(path),
+      },
+    });
+    return () => clearJsonLd("product-jsonld");
+  }, [product, lang, title, description]);
 
   if (loading) return <ProductSkeleton />;
   if (!product) {
@@ -266,7 +333,9 @@ function ProductDetail({ p }: { p: Product }) {
                 <Truck size={18} strokeWidth={2} />
                 <span>
                   {settings ? fill(t.deliveryFrom, { fee: money(settings.delivery_fee) }) : t.deliverySub}
-                  {settings && <small>{fill(t.deliveryFreeFrom, { amount: money(settings.free_delivery_from) })}</small>}
+                  {settings && freeDeliveryFrom(settings) > 0 && (
+                    <small>{fill(t.deliveryFreeFrom, { amount: money(freeDeliveryFrom(settings)) })}</small>
+                  )}
                 </span>
               </li>
               {(!settings || settings.pickup_enabled) && (

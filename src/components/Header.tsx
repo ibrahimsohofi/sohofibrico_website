@@ -2,7 +2,7 @@ import { ArrowUpRight, Languages, LogOut, Menu, Package, ShoppingBag, Store, Use
 import { useEffect, useMemo, useState } from "react";
 import { aisleStyle, aisleVars } from "../lib/catalogUi";
 import { useShop } from "../lib/context";
-import { type InfoView, integer, money } from "../lib/shop";
+import { type InfoView, freeDeliveryFrom, integer, money } from "../lib/shop";
 import { Dialog } from "./Dialog";
 import { INFO_ORDER, ViewLink, pageMeta } from "./InfoKit";
 import { Brand } from "./Primitives";
@@ -77,7 +77,11 @@ export function Header() {
             {t.promo}
           </span>
           <span className="topbar-info">
-            {settings ? fill(t.deliveryFreeFrom, { amount: money(settings.free_delivery_from) }) : t.secure}
+            {settings
+              ? freeDeliveryFrom(settings) > 0
+                ? fill(t.deliveryFreeFrom, { amount: money(freeDeliveryFrom(settings)) })
+                : fill(t.deliveryFrom, { fee: money(settings.delivery_fee) })
+              : t.secure}
           </span>
           <span className="topbar-info topbar-cod">{t.secure}</span>
           <span className="topbar-loc">{t.location}</span>

@@ -1,6 +1,6 @@
 import { CalendarDays, Printer } from "lucide-react";
 import { type MouseEvent, useEffect, useState } from "react";
-import { Blocks, HelpIndex, InfoHead, Rich, pageMeta } from "../components/InfoKit";
+import { Blocks, HelpIndex, InfoHead, Rich, pageMeta, plainText, useInfoVars } from "../components/InfoKit";
 import { useDocumentTitle, useShop } from "../lib/context";
 import { DOCS, type DocKey } from "../lib/content";
 
@@ -15,7 +15,8 @@ export function LegalPage({ doc }: { doc: DocKey }) {
   const info = pageMeta(t)[doc];
   const content = DOCS[doc][lang];
   const sections = content.sections;
-  useDocumentTitle(info.docTitle);
+  const vars = useInfoVars();
+  useDocumentTitle(info.docTitle, plainText(content.intro, vars));
 
   const [active, setActive] = useState(sections[0]?.id ?? "");
 

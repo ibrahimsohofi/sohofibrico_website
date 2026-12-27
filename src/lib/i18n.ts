@@ -191,6 +191,8 @@ const fr = {
   seal: "S\nB",
   whatsapp: "WhatsApp",
   whatsappProduct: "Bonjour SOHOFI BRICO, je suis intéressé(e) par : {name} — {price} DH (réf. {ref}).",
+  metaProductFallback:
+    "{name} — {brand} · {price} DH · Commande en ligne, livraison partout au Maroc et retrait en magasin.",
   whatsappTotal: "Total estimé : {total} DH",
   whatsappOrderHelp: "Une question sur ce produit ? Écrivez-nous.",
   openSearch: "Rechercher",
@@ -783,6 +785,8 @@ const ar: Dict = {
   seal: "س\nب",
   whatsapp: "واتساب",
   whatsappProduct: "مرحباً سهوفي بريكو، أنا مهتم بـ: {name} — {price} درهم (المرجع {ref}).",
+  metaProductFallback:
+    "{name} — {brand} · {price} درهم · الطلب عبر الإنترنت، التوصيل في جميع أنحاء المغرب والاستلام من المتجر.",
   whatsappTotal: "الإجمالي التقديري: {total} درهم",
   whatsappOrderHelp: "لديك سؤال حول هذا المنتج؟ راسلنا.",
   openSearch: "بحث",

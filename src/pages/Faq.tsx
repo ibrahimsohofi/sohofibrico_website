@@ -3,7 +3,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Blocks, HelpIndex, InfoHead, ViewLink, blocksText, pageMeta, plainText, useInfoVars } from "../components/InfoKit";
 import { FAQ } from "../lib/content";
 import { useDocumentTitle, useShop } from "../lib/context";
-import { integer, money, normalize, tokenize, whatsappUrl } from "../lib/shop";
+import { freeDeliveryFrom, integer, money, normalize, tokenize, whatsappUrl } from "../lib/shop";
 
 const pad = (n: number) => String(n).padStart(2, "0");
 const anchorOf = (groupId: string, itemId: string) => `${groupId}-${itemId}`;
@@ -15,7 +15,7 @@ const anchorOf = (groupId: string, itemId: string) => `${groupId}-${itemId}`;
 export function FaqPage() {
   const { t, fill, lang, settings } = useShop();
   const info = pageMeta(t).faq;
-  useDocumentTitle(info.docTitle);
+  useDocumentTitle(info.docTitle, t.faqLede);
   const vars = useInfoVars();
   const groups = FAQ[lang];
   const searchId = useId();
@@ -174,10 +174,10 @@ export function FaqPage() {
                 <Truck size={17} strokeWidth={2} />
                 <span>{settings ? fill(t.deliveryFrom, { fee: money(settings.delivery_fee) }) : t.deliverySub}</span>
               </li>
-              {settings && (
+              {settings && freeDeliveryFrom(settings) > 0 && (
                 <li>
                   <PackageCheck size={17} strokeWidth={2} />
-                  <span>{fill(t.deliveryFreeFrom, { amount: money(settings.free_delivery_from) })}</span>
+                  <span>{fill(t.deliveryFreeFrom, { amount: money(freeDeliveryFrom(settings)) })}</span>
                 </li>
               )}
               <li>

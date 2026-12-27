@@ -1,0 +1,9 @@
+node_modules
+bun.lock
+.env
+.env.*
+.mysql
+test
+*.log
+.git
+.gitignore

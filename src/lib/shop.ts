@@ -235,6 +235,18 @@ export const normalize = (value: string) =>
     .trim();
 export const tokenize = (value: string) => normalize(value).split(" ").filter(Boolean);
 
+/* ---------- delivery ---------- */
+/**
+ * Free-delivery threshold the shop actually honours, or 0 for "never free".
+ * Same rule as the API (`deliveryFeeFor` in backend/shop/catalogRules.js):
+ * a threshold of 0 (or missing) means delivery is always charged, so copy such
+ * as "Livraison offerte dès X DH" must not be rendered in that case.
+ */
+export const freeDeliveryFrom = (settings?: Pick<CatalogSettings, "free_delivery_from">) => {
+  const from = Number(settings?.free_delivery_from || 0);
+  return Number.isFinite(from) && from > 0 ? from : 0;
+};
+
 /* ---------- quantity rules ---------- */
 export const lineLimit = (product: Product, settings?: CatalogSettings) =>
   Math.max(0, Math.min(product.stock, settings?.max_quantity_per_line || 200));

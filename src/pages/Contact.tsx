@@ -85,7 +85,7 @@ function Channel({
 export function ContactPage() {
   const { t, lang } = useShop();
   const info = pageMeta(t).contact;
-  useDocumentTitle(info.docTitle);
+  useDocumentTitle(info.docTitle, t.contactLede);
 
   const [subject, setSubject] = useState(0);
   const [name, setName] = useState("");

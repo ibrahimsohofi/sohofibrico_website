@@ -40,6 +40,7 @@ import {
   viewFromPath,
 } from "./shop";
 import { reconcileCart } from "./shopBrowserState.mjs";
+import { applySeo } from "./seo";
 
 /* ---------------- catalogue filters <-> URL ---------------- */
 export type Sort = "relevance" | "best" | "price-asc" | "price-desc" | "name";
@@ -279,8 +280,12 @@ function useShopState() {
   const quantityOf = (id: number) => cart.find((line) => line.product.id === id)?.quantity || 0;
   const count = cart.reduce((sum, line) => sum + line.quantity, 0);
   const subtotal = round2(cart.reduce((sum, line) => sum + line.product.price * line.quantity, 0));
+  // Same rule as the API (`deliveryFeeFor`): a threshold of 0 means "never free",
+  // so an empty cart or a positive threshold reached are the only free cases.
   const deliveryFee =
-    !settings || subtotal === 0 || subtotal >= settings.free_delivery_from ? 0 : settings.delivery_fee;
+    !settings || subtotal === 0 || (settings.free_delivery_from > 0 && subtotal >= settings.free_delivery_from)
+      ? 0
+      : settings.delivery_fee;
   const productName = (p: Product) => nameIn(p, lang);
   const categoryName = (c: Category) => categoryIn(c, lang);
   const getCategory = (id: number | null) => categories.find((c) => c.id === id);
@@ -662,8 +667,18 @@ export function useShop() {
   return value;
 }
 
-export function useDocumentTitle(title: string) {
+/**
+ * Page metadata for the current route: title, description, Open Graph, Twitter
+ * card, canonical and hreflang alternates (see `lib/seo`). Callers that only
+ * pass a title keep the site's default description; the canonical/og:url always
+ * track the live pathname.
+ */
+export function useDocumentTitle(title: string, description?: string) {
   useEffect(() => {
-    document.title = title;
-  }, [title]);
+    applySeo({
+      title,
+      description,
+      path: typeof window === "undefined" ? "/" : window.location.pathname,
+    });
+  }, [title, description]);
 }

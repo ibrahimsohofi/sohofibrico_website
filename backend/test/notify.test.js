@@ -10,6 +10,10 @@ const {
     sendWhatsapp,
     orderStatusCopy,
     notifyOrderStatus,
+    staffAlertEmails,
+    staffAlertPhones,
+    newOrderAlertCopy,
+    notifyNewOrder,
     outcomeNote
 } = require("../shop/notify");
 
@@ -211,4 +215,113 @@ test("audit notes describe each delivery outcome", () => {
     assert.equal(outcomeNote({channel: "whatsapp", ok: true, to: "0612345678"}), "WhatsApp envoyé au client (0612345678)");
     assert.equal(outcomeNote({channel: "whatsapp", ok: false, to: "0612345678", reason: "invalid_phone"}), "WhatsApp NON envoyé (numéro invalide)");
     assert.equal(outcomeNote({channel: "email", ok: false, to: "a@b.co", reason: "http_503"}), "E-mail NON envoyé (http_503)");
+    // Staff alerts are labelled as such so the order audit trail stays readable.
+    assert.equal(
+        outcomeNote({channel: "email", ok: true, to: "equipe@sohofi.ma", staff: true}),
+        "Alerte équipe — E-mail envoyé à l'équipe (equipe@sohofi.ma)"
+    );
+    assert.equal(
+        outcomeNote({channel: "whatsapp", ok: false, to: "0612345678", reason: "timeout", staff: true}),
+        "Alerte équipe — WhatsApp NON envoyé (délai dépassé)"
+    );
+});
+
+test("the order-received message confirms receipt and points at the tracking page", () => {
+    const fr = orderStatusCopy(order({status: "pending"}), "created", ENV_RESEND);
+    assert.match(fr.subject, /reçu votre commande WEB-261227-ABCDE/);
+    assert.match(fr.text, /Nous avons bien reçu votre commande WEB-261227-ABCDE \(230 DH\)/);
+    assert.match(fr.text, /Livraison prévue à : 12 Rue du Test, Casablanca/);
+    assert.match(fr.text, /https:\/\/shop\.example\.ma\/commandes/);
+    const ar = orderStatusCopy(order({language: "ar"}), "created", ENV_RESEND);
+    assert.match(ar.subject, /تم استلام طلبك/);
+    assert.match(ar.text, /\+212|\/commandes/);
+    // Pickup orders talk about the shop counter instead of an address.
+    const pickup = orderStatusCopy(order({delivery_method: "pickup"}), "created", ENV_RESEND);
+    assert.match(pickup.text, /retirer en magasin/);
+    assert.doesNotMatch(pickup.text, /Livraison prévue/);
+});
+
+test("staff alert destinations are parsed from comma-separated env values", () => {
+    assert.deepEqual(staffAlertEmails({}), []);
+    assert.deepEqual(staffAlertEmails({SHOP_STAFF_ALERT_EMAIL: " boss@sohofi.ma , equipe@sohofi.ma ,"}), [
+        "boss@sohofi.ma",
+        "equipe@sohofi.ma"
+    ]);
+    assert.deepEqual(staffAlertPhones({}), []);
+    assert.deepEqual(staffAlertPhones({SHOP_STAFF_ALERT_WHATSAPP: "0612345678, 0698765432"}), [
+        "0612345678",
+        "0698765432"
+    ]);
+});
+
+test("new-order alert copy carries the order, its lines and the back-office link", () => {
+    const copy = newOrderAlertCopy(
+        order({
+            status: "pending",
+            items: [
+                {name: "Enduit ATLAS 5KG", quantity: 2},
+                {name: "Peinture GOLD 1L", quantity: 1}
+            ],
+            notes: "Livrer avant 18h"
+        }),
+        ENV_RESEND
+    );
+    assert.equal(copy.subject, "Nouvelle commande WEB-261227-ABCDE — 230 DH");
+    assert.match(copy.text, /Client : Sara Test \(0612345678 · sara@example.ma\)/);
+    assert.match(copy.text, /- 2 × Enduit ATLAS 5KG/);
+    assert.match(copy.text, /Note du client : Livrer avant 18h/);
+    assert.match(copy.text, /https:\/\/shop\.example\.ma\/equipe/);
+    assert.match(copy.whatsappText, /WEB-261227-ABCDE/);
+    assert.match(copy.logLine, /\[nouvelle commande\] WEB-261227-ABCDE/);
+    // Pickup orders never mention a delivery address.
+    const pickup = newOrderAlertCopy(order({delivery_method: "pickup"}), ENV_RESEND);
+    assert.match(pickup.text, /Retrait : Retrait en magasin/);
+});
+
+test("notifyNewOrder fans out to every staff inbox and WhatsApp number, never throwing", async () => {
+    const mail = await stub(200);
+    const gateway = await stub(200);
+    try {
+        const env = {
+            ...ENV_RESEND,
+            RESEND_API_BASE: mail.url,
+            SHOP_WHATSAPP_WEBHOOK_URL: gateway.url,
+            SHOP_STAFF_ALERT_EMAIL: "boss@sohofi.ma, equipe@sohofi.ma",
+            SHOP_STAFF_ALERT_WHATSAPP: "0612345678"
+        };
+        const outcomes = await notifyNewOrder(order({status: "pending"}), env);
+        assert.equal(mail.received.length, 2);
+        assert.deepEqual(mail.received.map((entry) => entry.body.to), [["boss@sohofi.ma"], ["equipe@sohofi.ma"]]);
+        assert.equal(gateway.received.length, 1);
+        assert.equal(gateway.received[0].body.kind, "staff_alert");
+        assert.equal(gateway.received[0].body.to, "+212612345678");
+        assert.equal(gateway.received[0].body.order_number, "WEB-261227-ABCDE");
+        assert.equal(outcomes.length, 3);
+        assert.ok(outcomes.every((entry) => entry.ok && entry.staff));
+        // Unconfigured alerts produce no outcomes at all (the log line still runs).
+        assert.deepEqual(await notifyNewOrder(order(), {}), []);
+    } finally {
+        await mail.close();
+        await gateway.close();
+    }
+});
+
+test("notifyNewOrder reports a failing provider instead of throwing", async () => {
+    const mail = await stub(503);
+    try {
+        const outcomes = await notifyNewOrder(order(), {
+            ...ENV_RESEND,
+            RESEND_API_BASE: mail.url,
+            SHOP_STAFF_ALERT_EMAIL: "boss@sohofi.ma"
+        });
+        assert.deepEqual(outcomes[0], {
+            channel: "email",
+            ok: false,
+            to: "boss@sohofi.ma",
+            reason: "http_503",
+            staff: true
+        });
+    } finally {
+        await mail.close();
+    }
 });
