@@ -74,7 +74,7 @@ export type ServerQuote = {
 /** Order as staff see it: every contact and fulfilment field, plus the audit trail. */
 export type StaffOrderEvent = {
   id: number;
-  type: "created" | "confirmed" | "shipped" | "delivered" | "cancelled" | "expired" | "note";
+  type: "created" | "confirmed" | "shipped" | "delivered" | "cancelled" | "expired" | "note" | "notified";
   note: string | null;
   actor_id: number | null;
   actor_name: string | null;
@@ -98,8 +98,14 @@ export type Customer = {
   name: string;
   email: string;
   phone: string | null;
+  /** True once the e-mail link (or phone code) has been confirmed: only then do guest orders attach. */
+  email_verified?: boolean;
+  phone_verified?: boolean;
   created_at?: string | null;
 };
+/** How a verification message actually left the API: a provider took it, or it only hit the log. */
+export type VerifyDelivery = "email" | "whatsapp" | "console" | "failed";
+export type VerificationOutcome = { email: VerifyDelivery | null; phone: VerifyDelivery | null };
 export const isCustomer = (value: unknown): value is Customer => {
   const row = value as Customer | null;
   return Boolean(row) && typeof row === "object" && Number.isSafeInteger(row?.id) && typeof row?.name === "string" && typeof row?.email === "string";
@@ -269,6 +275,7 @@ export const AUTH_PATHS = {
   signup: "/inscription",
   forgot: "/mot-de-passe-oublie",
   reset: "/reinitialiser-mot-de-passe",
+  verify: "/verification",
 } as const;
 export type AuthView = keyof typeof AUTH_PATHS;
 /** Staff back office. Not linked from the shopper chrome; reached by its URL or a bookmark. */

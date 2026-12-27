@@ -30,7 +30,13 @@ export function NotFoundPage() {
 
   const quickLabel = (view: LinkView) => {
     if (isAuthView(view)) {
-      return { login: t.loginNav, signup: t.signupNav, forgot: t.forgotLink, reset: t.resetNewPassword }[view];
+      return {
+        login: t.loginNav,
+        signup: t.signupNav,
+        forgot: t.forgotLink,
+        reset: t.resetNewPassword,
+        verify: t.verifyNav,
+      }[view];
     }
     if (view === "orders") return t.orders;
     if (view === "home") return t.home;

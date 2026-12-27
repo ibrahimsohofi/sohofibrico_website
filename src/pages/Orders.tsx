@@ -13,6 +13,7 @@ import {
   Truck,
 } from "lucide-react";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { VerificationPanel } from "../components/AuthShell";
 import { CopyButton, Kicker, StatusTimeline } from "../components/Primitives";
 import { Barcode } from "../components/ProductVisual";
 import { useDocumentTitle, useShop } from "../lib/context";
@@ -336,6 +337,7 @@ export function OrdersPage() {
                   </div>
                 </div>
               )}
+              {customer && <VerificationPanel />}
               {customer && <AccountOrders />}
               {emptyAccount && !lookupOpen && (
                 <p className="orders-lookup-offer">

@@ -22,6 +22,7 @@ import {
   type Product,
   STAFF_PATH,
   STORAGE_KEYS,
+  type VerifyDelivery,
   type View,
   fill,
   isAuthView,
@@ -436,8 +437,32 @@ function useShopState() {
     const data = await authRequest("signup", input);
     if (!isCustomer(data.user) || typeof data.token !== "string") throw authFailed(t.errNetwork);
     keepAuth(data.token, data.user);
-    // Guest orders the API matched by e-mail or phone are now attached to the new account.
-    return { user: data.user, claimedOrders: Number(data.claimed_orders) || 0 };
+    // The new account is unverified: the API just sent an e-mail link and (if a phone was given)
+    // a WhatsApp/SMS code. Guest orders are only attached once one of them is confirmed.
+    const delivery = (data.verification || {}) as { email?: VerifyDelivery | null; phone?: VerifyDelivery | null };
+    return { user: data.user, verification: { email: delivery.email ?? null, phone: delivery.phone ?? null } };
+  };
+  /** Re-send the verification link (e-mail) or code (phone) for the signed-in account. */
+  const verifySend = async (channel: "email" | "phone"): Promise<VerifyDelivery> => {
+    const data = await authRequest("verify/send", { channel }, authToken);
+    return (data.delivery as VerifyDelivery) || "failed";
+  };
+  /**
+   * Confirm an e-mail link token or a phone code. No session is needed: the token is the proof.
+   * On success the cached customer is refreshed and the account's orders are re-loaded, because
+   * the proven channel may have attached guest orders to the account.
+   */
+  const verifyConfirm = async (token: string, channel?: "email" | "phone") => {
+    const data = await authRequest("verify/confirm", { token, ...(channel ? { channel } : {}) });
+    if (isCustomer(data.user)) {
+      setCustomer(data.user);
+      store(STORAGE_KEYS.customer, JSON.stringify(data.user));
+    }
+    return {
+      verified: data.verified === "phone" ? ("phone" as const) : ("email" as const),
+      claimedOrders: Number(data.claimed_orders) || 0,
+      user: isCustomer(data.user) ? data.user : null,
+    };
   };
   const login = async (input: { email: string; password: string }) => {
     const data = await authRequest("login", input);
@@ -574,6 +599,8 @@ function useShopState() {
     expireSession: dropAuth,
     forgotPassword,
     resetPassword,
+    verifySend,
+    verifyConfirm,
     myOrders,
     myOrdersState,
     loadMyOrders,

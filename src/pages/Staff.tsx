@@ -8,6 +8,7 @@ import {
   Package,
   Phone,
   RefreshCw,
+  Search,
   Store,
   Truck,
   UserRound,
@@ -48,7 +49,11 @@ const EVENT_KEYS: Record<StaffOrderEvent["type"], keyof Dict> = {
   cancelled: "staffEventCancelled",
   expired: "staffEventExpired",
   note: "staffEventNote",
+  notified: "staffEventNotified",
 };
+/** One customer-message outcome returned by a status change. */
+type Notified = { channel: "email" | "whatsapp"; ok: boolean; to: string };
+
 
 const statusLabel = (status: string, t: Dict) =>
   STATUS_KEYS.includes(status as (typeof STATUS_KEYS)[number]) ? t[status as (typeof STATUS_KEYS)[number]] : status;
@@ -82,6 +87,9 @@ export default function StaffPage() {
   const emailRef = useRef<HTMLInputElement>(null);
 
   const [filter, setFilter] = useState<Filter>("queue");
+  // Search text as typed, and the trimmed version that actually drives the query.
+  const [search, setSearch] = useState("");
+  const query = search.trim();
   const [orders, setOrders] = useState<StaffOrder[]>([]);
   const [counts, setCounts] = useState<Counts>({});
   const [listState, setListState] = useState<"idle" | "loading" | "ready" | "error">("idle");
@@ -91,7 +99,8 @@ export default function StaffPage() {
   const [note, setNote] = useState("");
   const [actionBusy, setActionBusy] = useState("");
   const [actionError, setActionError] = useState("");
-  const [actionDone, setActionDone] = useState("");
+  const [actionDone, setActionDone] = useState<"" | "done" | "sent" | "nothing">("");
+  const [notices, setNotices] = useState<Notified[]>([]);
   const [cancelOpen, setCancelOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
@@ -150,23 +159,35 @@ export default function StaffPage() {
     };
   }, [token]);
 
-  const loadQueue = useCallback(async () => {
-    if (!staff) return;
-    setListState("loading");
-    try {
-      const data = await request(`orders?status=${filter}`);
-      setOrders((data.orders as StaffOrder[]) || []);
-      setCounts((data.counts as Counts) || {});
-      setListState("ready");
-    } catch (err) {
-      if (!String((err as Error).message).includes(t.staffSessionExpired)) setListState("error");
-      else setListState("idle");
-    }
-  }, [filter, request, staff, t.staffSessionExpired]);
+  const loadQueue = useCallback(
+    async (searchText = query) => {
+      if (!staff) return;
+      setListState("loading");
+      try {
+        const params = new URLSearchParams({ status: filter });
+        if (searchText) params.set("q", searchText);
+        const data = await request(`orders?${params.toString()}`);
+        setOrders((data.orders as StaffOrder[]) || []);
+        setCounts((data.counts as Counts) || {});
+        setListState("ready");
+      } catch (err) {
+        if (!String((err as Error).message).includes(t.staffSessionExpired)) setListState("error");
+        else setListState("idle");
+      }
+    },
+    [filter, query, request, staff, t.staffSessionExpired],
+  );
 
+  // Filter changes load at once; typing waits a beat so a search does not fire per key.
   useEffect(() => {
-    void loadQueue();
-  }, [loadQueue]);
+    if (!staff) return;
+    if (!query) {
+      void loadQueue("");
+      return;
+    }
+    const timer = window.setTimeout(() => void loadQueue(query), 300);
+    return () => window.clearTimeout(timer);
+  }, [staff, query, loadQueue]);
 
   // Keep the hold countdown fresh while the queue is open.
   useEffect(() => {
@@ -180,6 +201,7 @@ export default function StaffPage() {
       setDetailState("loading");
       setActionError("");
       setActionDone("");
+      setNotices([]);
       try {
         const data = await request(`orders/${encodeURIComponent(number)}`);
         setDetail(data.order as StaffOrderDetail);
@@ -250,13 +272,17 @@ export default function StaffPage() {
     setActionBusy(action);
     setActionError("");
     setActionDone("");
+    setNotices([]);
     try {
       const body = action === "note" ? { note } : { note: note.trim() || undefined };
       const data = await request(`orders/${encodeURIComponent(number)}/${action}`, { method: "POST", body });
       setDetail(data.order as StaffOrderDetail);
       setDetailState("ready");
       setNote("");
-      setActionDone(t.staffActionDone);
+      // Status changes tell the customer: show what actually went out (or that nothing is set up).
+      const sent = Array.isArray(data.notifications) ? (data.notifications as Notified[]) : [];
+      setNotices(sent);
+      setActionDone(sent.length === 0 && action !== "note" ? "nothing" : sent.length > 0 ? "sent" : "done");
       setCancelOpen(false);
       await loadQueue();
     } catch (err) {
@@ -375,39 +401,75 @@ export default function StaffPage() {
         ) : (
           <div className="staff-grid">
             <div className="staff-queue">
-              <div className="staff-tabs" role="tablist" aria-label={t.staffTitle}>
-                {FILTERS.map((value) => (
+              <div className="staff-toolbar">
+                <div className="staff-search">
+                  <Search size={16} strokeWidth={2.2} aria-hidden="true" />
+                  <input
+                    id="staff-search"
+                    type="search"
+                    value={search}
+                    onChange={(event) => setSearch(event.target.value)}
+                    placeholder={t.staffSearchPlaceholder}
+                    aria-label={t.staffSearchLabel}
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                  {search && (
+                    <button
+                      type="button"
+                      className="staff-search-clear"
+                      onClick={() => setSearch("")}
+                      aria-label={t.staffSearchClear}
+                    >
+                      <X size={15} strokeWidth={2.4} />
+                    </button>
+                  )}
+                </div>
+                <div className="staff-tabs" role="tablist" aria-label={t.staffTitle}>
+                  {FILTERS.map((value) => (
+                    <button
+                      key={value}
+                      type="button"
+                      role="tab"
+                      aria-selected={filter === value}
+                      className={`staff-tab${filter === value ? " is-active" : ""}`}
+                      onClick={() => setFilter(value)}
+                    >
+                      {filterLabel(value)}
+                      <b>{filterCount(value) ?? 0}</b>
+                    </button>
+                  ))}
                   <button
-                    key={value}
                     type="button"
-                    role="tab"
-                    aria-selected={filter === value}
-                    className={`staff-tab${filter === value ? " is-active" : ""}`}
-                    onClick={() => setFilter(value)}
+                    className="staff-refresh"
+                    onClick={() => void loadQueue()}
+                    aria-label={t.staffRefresh}
+                    disabled={listState === "loading"}
                   >
-                    {filterLabel(value)}
-                    <b>{filterCount(value) ?? 0}</b>
+                    <RefreshCw size={15} strokeWidth={2.2} />
                   </button>
-                ))}
-                <button
-                  type="button"
-                  className="staff-refresh"
-                  onClick={() => void loadQueue()}
-                  aria-label={t.staffRefresh}
-                  disabled={listState === "loading"}
-                >
-                  <RefreshCw size={15} strokeWidth={2.2} />
-                </button>
+                </div>
               </div>
 
-              {listState === "loading" && <p className="staff-state">{t.staffLoading}</p>}
+              {query && listState !== "loading" && (
+                <p className="staff-search-note">
+                  {fill(t.staffSearchCount, { count: orders.length, query })}
+                  {" · "}
+                  {t.staffSearchHint}
+                </p>
+              )}
+              {listState === "loading" && (
+                <p className="staff-state">{query ? t.staffSearching : t.staffLoading}</p>
+              )}
               {listState === "error" && (
                 <p className="form-alert" role="alert">
                   {t.errNetwork}
                 </p>
               )}
               {listState === "ready" && orders.length === 0 && (
-                <p className="staff-state">{filter === "queue" ? t.staffEmptyQueue : t.staffEmptyFilter}</p>
+                <p className="staff-state">
+                  {query ? fill(t.staffSearchEmpty, { query }) : filter === "queue" ? t.staffEmptyQueue : t.staffEmptyFilter}
+                </p>
               )}
               {orders.length > 0 && (
                 <ul className="staff-list">
@@ -470,10 +532,32 @@ export default function StaffPage() {
                       </p>
                     )}
                     {actionDone && (
-                      <p className="staff-done">
-                        <Check size={15} strokeWidth={3} />
-                        {actionDone}
-                      </p>
+                      <div className="staff-done">
+                        <p className="staff-done-line">
+                          <Check size={15} strokeWidth={3} />
+                          {t.staffActionDone}
+                        </p>
+                        {actionDone === "nothing" && <p className="staff-done-note">{t.staffNotifyNone}</p>}
+                        {notices.length > 0 && (
+                          <ul className="staff-notices">
+                            {notices.map((notice) => (
+                              <li key={notice.channel} className={notice.ok ? "is-ok" : "is-fail"}>
+                                {notice.ok ? <Check size={14} strokeWidth={3} /> : <X size={14} strokeWidth={3} />}
+                                <span>
+                                  {notice.channel === "email"
+                                    ? notice.ok
+                                      ? t.staffNotifyEmailOk
+                                      : t.staffNotifyEmailFail
+                                    : notice.ok
+                                      ? t.staffNotifyWhatsappOk
+                                      : t.staffNotifyWhatsappFail}
+                                  <small dir="ltr">{notice.to}</small>
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
                     )}
 
                     <div className="staff-facts">

@@ -65,11 +65,16 @@
 - [x] `scripts/staff-user.js` CLI (add / passwd / disable / enable / list)
 - [x] Tests: `test/staffAuth.test.js` (unit) + staff + claim sections in `test/account.mysql.test.js`
 - [x] Frontend `/equipe`: login, queue tabs, order detail, cancel dialog (French/Arabic, lazy chunk + own CSS)
+- [x] Queue search by order number / phone / customer name / e-mail (`?q=`, escaped LIKE, phone digits); search box in `/equipe`, result count, empty state
+- [x] Customer status messages on confirm/ship/deliver/cancel (`shop/notify.js`: Resend e-mail + WhatsApp gateway, FR/AR copy, `notified` audit events, outcomes returned to the staff UI)
 - [x] README + `.env.example` + schema updated
 - [ ] Convert-to-till-sale / till consuming a web hold: still a Products Manager concern (delivering here decrements stock itself)
 
 ## Order claiming + reset delivery
-- [x] Guest orders attached at sign-up when e-mail or phone matches (`claimGuestOrders` → `claimed_orders` → welcome toast)
-- [x] Reset links: Resend e-mail (RESEND_API_KEY + SHOP_RESET_FROM) → webhook gateway → server log, in that order
-- [ ] Real provider keys: add RESEND_API_KEY/SHOP_RESET_FROM or SHOP_RESET_WEBHOOK_URL in production (dev `.env` stays on the console channel)
-- [ ] `/commandes`: signed-out shoppers see a Se connecter CTA above the lookup form; signed-in with no orders sees the empty state + a "Suivre par numéro" link instead of the form
+- [x] Guest orders claimed ONLY through verified contact details (`claimGuestOrders` checks `email_verified_at` / `phone_verified_at`)
+- [x] Contact verification: `shop_verifications` (hashed single-use tokens, 30 min), `POST /api/shop/auth/verify/send|confirm`, e-mail link (`/verification?token=…`) + 6-digit WhatsApp/logged code, `email_verified` / `phone_verified` on the customer payload
+- [x] Storefront: `/verification` landing page, `VerificationPanel` (resend link, request code, code entry) on `/connexion` signed-in view and `/commandes`
+- [x] Reset links: Resend e-mail (RESEND_API_KEY + SHOP_EMAIL_FROM/SHOP_RESET_FROM) → `SHOP_RESET_WEBHOOK_URL` → server log
+- [ ] Real provider keys: no Resend key was available in this environment, so `backend/.env` keeps e-mail + WhatsApp unconfigured (console channel). Add `RESEND_API_KEY` + `SHOP_EMAIL_FROM` (and optionally `SHOP_WHATSAPP_WEBHOOK_URL`) in production
+- [x] `/commandes`: signed-out shoppers see a Se connecter CTA above the lookup form; signed-in with no orders sees the empty state + a "Suivre par numéro" link instead of the form
+- [ ] Rerun `bun run test:mysql` for the updated `test/account.mysql.test.js` (notification assertions + verification flow were written but not run end to end after the last interrupt)

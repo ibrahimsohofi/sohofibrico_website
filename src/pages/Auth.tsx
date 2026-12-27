@@ -1,6 +1,6 @@
 import { LogIn, LogOut, Package, UserPlus } from "lucide-react";
 import { type FormEvent, useRef, useState } from "react";
-import { AuthBand, AuthField, AuthShell, authInputProps } from "../components/AuthShell";
+import { AuthBand, AuthField, AuthShell, VerificationPanel, authInputProps } from "../components/AuthShell";
 import { ViewLink } from "../components/InfoKit";
 import { useDocumentTitle, useShop } from "../lib/context";
 import { type Customer, LIVE_ORDERING, isEmail, normalisePhone } from "../lib/shop";
@@ -66,19 +66,23 @@ function AuthPage({ mode }: { mode: Mode }) {
     try {
       const digits = phone.trim() ? normalisePhone(phone) : null;
       let user: Customer;
-      let claimedOrders = 0;
+      let toastText = t.authWelcomeText;
       if (signingUp) {
         const created = await signup({ name: name.trim(), email: email.trim(), phone: digits || "", password });
         user = created.user;
-        claimedOrders = created.claimedOrders;
+        // The account starts unverified: tell the shopper where the confirmation went.
+        toastText =
+          created.verification.email === "console"
+            ? t.signupVerifyConsole
+            : created.verification.email === "email"
+              ? fill(t.signupVerifySent, { email: user.email })
+              : created.verification.email === "failed"
+                ? t.signupVerifyFailed
+                : t.authWelcomeText;
       } else {
         user = await login({ email: email.trim(), password });
       }
-      notify({
-        tone: "ok",
-        title: fill(t.authWelcome, { name: user.name }),
-        text: claimedOrders > 0 ? fill(t.authClaimedOrders, { count: claimedOrders }) : t.authWelcomeText,
-      });
+      notify({ tone: "ok", title: fill(t.authWelcome, { name: user.name }), text: toastText });
       nav("orders");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : t.errNetwork);
@@ -98,6 +102,7 @@ function AuthPage({ mode }: { mode: Mode }) {
   return (
     <AuthShell crumb={crumbLabel} title={pageTitle} lede={pageLede}>
       {customer ? (
+        <div className="auth-stack">
         <div className="track-card auth-card">
           <AuthBand label={t.myAccount} />
           <div className="track-card-body">
@@ -125,6 +130,8 @@ function AuthPage({ mode }: { mode: Mode }) {
               </button>
             </div>
           </div>
+        </div>
+        <VerificationPanel />
         </div>
       ) : (
         <>
