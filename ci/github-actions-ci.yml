@@ -1,3 +1,8 @@
+# This file lives in ci/ (not .github/workflows/) so it can be committed with a token that lacks the
+# GitHub `workflow` scope. To activate CI, move it back:
+#   mkdir -p .github/workflows && git mv ci/github-actions-ci.yml .github/workflows/ci.yml
+# and push with a token that has the workflow scope (`gh auth refresh -h github.com -s workflow`).
+
 name: CI
 
 on:

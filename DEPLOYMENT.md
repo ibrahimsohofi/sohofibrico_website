@@ -174,9 +174,12 @@ Then, in the browser on the public URL:
 
 ## Operational notes
 
-- **CI**: `.github/workflows/ci.yml` runs `tsc --noEmit` + `biome lint` + the production build, the
-  API unit tests, and the two MySQL suites (`SHOP_TEST_MYSQL_URL` / `SHOP_ACCOUNT_TEST_MYSQL_URL`)
-  against a disposable `mysql:8.4` service.
+- **CI**: the pipeline is kept in `ci/github-actions-ci.yml` (not `.github/workflows/` yet, because the
+  committing token lacks the GitHub `workflow` scope). To activate it: `mkdir -p .github/workflows &&
+  git mv ci/github-actions-ci.yml .github/workflows/ci.yml`, then push with a token that has the
+  workflow scope (`gh auth refresh -h github.com -s workflow`) or paste the file in the GitHub web UI.
+  It runs `tsc --noEmit` + `biome lint` + the production build, the API unit tests, and the two MySQL
+  suites (`SHOP_TEST_MYSQL_URL` / `SHOP_ACCOUNT_TEST_MYSQL_URL`) against a disposable `mysql:8.4` service.
 - **Migrations**: add a `{id, up(pool)}` entry to `MIGRATIONS` in `backend/shop/migrations.js`; it is
   applied once and recorded, and a failed migration is retried on the next start.
 - **Rate limits** are per API process, in memory. Run one API replica, or move limits to a shared

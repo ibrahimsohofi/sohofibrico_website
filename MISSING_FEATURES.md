@@ -12,7 +12,7 @@ File references use `path:line`.
 > - §7: error boundary, per-page metadata (description/OG/canonical/hreflang), Product JSON-LD, `robots.txt` and `sitemap.xml` added (`bun run sitemap`).
 > - §8: `helmet` + JSON request logging added; `backend/Dockerfile`, `DEPLOYMENT.md` and `bun run preflight` cover deployment.
 > - §8 migrations: versioned schema migrations (`shop_schema_migrations`, `backend/shop/migrations.js`) run on start-up instead of ad-hoc `ALTER`s; `backend/test/migrations.test.js` covers them.
-> - §8 CI: `.github/workflows/ci.yml` runs typecheck + lint + build, the API unit tests, and the MySQL suites against a `mysql:8.4` service.
+> - §8 CI: `ci/github-actions-ci.yml` runs typecheck + lint + build, the API unit tests, and the MySQL suites against a `mysql:8.4` service (move to `.github/workflows/ci.yml` to activate — see DEPLOYMENT.md).
 > - §1.5 photos: the API reports `settings.images_available` from whether `SHOP_UPLOADS_DIR` exists; when it does not, the storefront renders its shelf-label tiles without firing any image request (verified: 0 `/uploads` requests on a 24-card catalogue page). Serving the real folders is still a deploy setting.
 >
 > - §5 feature pass: promo codes (server-validated, CLI-managed, discount on receipt), back-in-stock alerts
