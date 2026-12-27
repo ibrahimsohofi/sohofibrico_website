@@ -16,7 +16,7 @@ import { Fragment, type MouseEvent, type ReactNode, useMemo } from "react";
 import { type Block, FIELD_LABELS, type FieldKey } from "../lib/content";
 import { useShop } from "../lib/context";
 import type { Dict, Lang } from "../lib/i18n";
-import { type InfoView, PAGE_PATHS, type View, integer, money } from "../lib/shop";
+import { AUTH_PATHS, type AuthView, type InfoView, PAGE_PATHS, type View, integer, money } from "../lib/shop";
 import { SHOP, telHref } from "../lib/shopInfo";
 import { Kicker } from "./Primitives";
 import { Barcode } from "./ProductVisual";
@@ -89,11 +89,25 @@ export function useInfoVars(): InfoVars {
    Links to other views
    ====================================================================== */
 
-export type LinkView = "home" | "catalog" | "orders" | InfoView;
-const LINK_VIEWS = new Set<string>(["home", "catalog", "orders", ...Object.keys(PAGE_PATHS)]);
+export type LinkView = "home" | "catalog" | "orders" | AuthView | InfoView;
+const LINK_VIEWS = new Set<string>([
+  "home",
+  "catalog",
+  "orders",
+  ...Object.keys(AUTH_PATHS),
+  ...Object.keys(PAGE_PATHS),
+]);
 export const isLinkView = (value: string): value is LinkView => LINK_VIEWS.has(value);
 export const hrefOf = (view: LinkView) =>
-  view === "home" ? "/" : view === "catalog" ? "/catalogue" : view === "orders" ? "/commandes" : PAGE_PATHS[view];
+  view === "home"
+    ? "/"
+    : view === "catalog"
+      ? "/catalogue"
+      : view === "orders"
+        ? "/commandes"
+        : view in AUTH_PATHS
+          ? AUTH_PATHS[view as AuthView]
+          : PAGE_PATHS[view as InfoView];
 
 /** Real `<a href>` (middle-click, copy link) that navigates inside the SPA on a normal click. */
 export function ViewLink({

@@ -1,4 +1,4 @@
-import { ArrowUpRight, Languages, Menu, Package, ShoppingBag, Store, X } from "lucide-react";
+import { ArrowUpRight, Languages, LogOut, Menu, Package, ShoppingBag, Store, User, UserRound, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { aisleStyle, aisleVars } from "../lib/catalogUi";
 import { useShop } from "../lib/context";
@@ -27,8 +27,15 @@ function LangToggle({ className = "" }: { className?: string }) {
 }
 
 export function Header() {
-  const { t, fill, nav, view, count, setCartOpen, categories, categoryName, goCatalog, filters, settings } = useShop();
+  const { t, fill, nav, view, count, setCartOpen, categories, categoryName, goCatalog, filters, settings, customer, logout } =
+    useShop();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
+
+  // A session can end in the background (revoked token): never leave the account drawer orphaned.
+  useEffect(() => {
+    if (!customer) setAccountOpen(false);
+  }, [customer]);
 
   // "/" jumps to the catalogue search from anywhere outside a form field.
   useEffect(() => {
@@ -49,10 +56,12 @@ export function Header() {
   const aisles = useMemo(() => [...categories].filter((c) => c.count > 0).sort((a, b) => b.count - a.count), [categories]);
   const activeCategory = view === "catalog" ? filters.category : "";
   const helpMeta = pageMeta(t);
+  const firstName = customer ? customer.name.trim().split(/\s+/)[0] : "";
   const go = (run: () => void) => {
     setMenuOpen(false);
     run();
   };
+  const openAccount = () => (customer ? setAccountOpen(true) : nav("login"));
 
   return (
     <>
@@ -103,6 +112,16 @@ export function Header() {
             </button>
           </nav>
           <div className="masthead-actions">
+            <button
+              type="button"
+              className={`account-btn${customer ? " is-in" : ""}${view === "login" || view === "signup" ? " is-active" : ""}`}
+              onClick={openAccount}
+              aria-label={customer ? `${t.myAccount} — ${customer.name}` : t.signIn}
+              aria-haspopup={customer ? "dialog" : undefined}
+            >
+              {customer ? <UserRound size={18} strokeWidth={2.2} /> : <User size={18} strokeWidth={2.2} />}
+              <span className="account-btn-label">{customer ? firstName : t.signIn}</span>
+            </button>
             <LangToggle />
             <button
               type="button"
@@ -173,6 +192,11 @@ export function Header() {
               {t.orders}
               <ArrowUpRight size={16} className="flip-rtl" />
             </button>
+            <button type="button" onClick={() => go(openAccount)}>
+              {customer ? <UserRound size={18} /> : <User size={18} />}
+              {customer ? t.myAccount : t.signIn}
+              <ArrowUpRight size={16} className="flip-rtl" />
+            </button>
           </nav>
           <p className="menu-label">{t.footerRayons}</p>
           <ul className="menu-aisles">
@@ -220,6 +244,67 @@ export function Header() {
         <div className="panel-foot menu-foot">
           <span>{t.locationLong}</span>
           <LangToggle className="lang-btn-lg" />
+        </div>
+      </Dialog>
+
+      <Dialog
+        open={accountOpen}
+        onClose={() => setAccountOpen(false)}
+        labelledBy="account-title"
+        variant="drawer"
+        className="account"
+      >
+        <div className="panel-head">
+          <div>
+            <span className="kicker kicker-orange">{t.authKicker}</span>
+            <h2 id="account-title">{t.myAccount}</h2>
+          </div>
+          <button type="button" className="icon-btn" onClick={() => setAccountOpen(false)} aria-label={t.close}>
+            <X size={20} />
+          </button>
+        </div>
+        <div className="panel-scroll account-body">
+          {customer && (
+            <>
+              <p className="account-hello">{fill(t.accountGreeting, { name: customer.name })}</p>
+              <dl className="account-facts">
+                <div>
+                  <dt>{t.authEmail}</dt>
+                  <dd dir="ltr">{customer.email}</dd>
+                </div>
+                {customer.phone && (
+                  <div>
+                    <dt>{t.phone}</dt>
+                    <dd dir="ltr">{customer.phone}</dd>
+                  </div>
+                )}
+              </dl>
+            </>
+          )}
+        </div>
+        <div className="panel-foot">
+          <button
+            type="button"
+            className="btn btn-primary btn-block"
+            onClick={() => {
+              setAccountOpen(false);
+              nav("orders");
+            }}
+          >
+            <Package size={17} strokeWidth={2.2} />
+            {t.orders}
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-block"
+            onClick={() => {
+              setAccountOpen(false);
+              void logout();
+            }}
+          >
+            <LogOut size={17} strokeWidth={2.2} />
+            {t.signOut}
+          </button>
         </div>
       </Dialog>
     </>

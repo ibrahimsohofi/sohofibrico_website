@@ -4,6 +4,7 @@ import "./styles/chrome.css";
 import "./styles/commerce.css";
 import "./styles/pages.css";
 import "./styles/info.css";
+import "./styles/auth.css";
 import "./styles/rtl.css";
 import App from "./App.tsx";
 import { ShopProvider } from "./lib/context";

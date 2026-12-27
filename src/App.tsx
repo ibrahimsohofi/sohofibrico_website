@@ -5,6 +5,7 @@ import { Header } from "./components/Header";
 import { Toasts } from "./components/Toasts";
 import { useShop } from "./lib/context";
 import { AboutPage } from "./pages/About";
+import { LoginPage, SignupPage } from "./pages/Auth";
 import { CatalogPage } from "./pages/Catalog";
 import { ContactPage } from "./pages/Contact";
 import { FaqPage } from "./pages/Faq";
@@ -34,6 +35,8 @@ export default function App() {
           {view === "catalog" && <CatalogPage />}
           {view === "product" && <ProductPage />}
           {view === "orders" && <OrdersPage />}
+          {view === "login" && <LoginPage />}
+          {view === "signup" && <SignupPage />}
           {view === "faq" && <FaqPage />}
           {view === "contact" && <ContactPage />}
           {view === "about" && <AboutPage />}

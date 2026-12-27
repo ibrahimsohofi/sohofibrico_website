@@ -505,7 +505,52 @@
   color: #0b2340;
 }
 
-/* ---------- Language + cart buttons ---------- */
+/* ---------- Account, language + cart buttons ---------- */
+.account-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 2px solid var(--ink);
+  border-radius: var(--r);
+  background: var(--card);
+  color: var(--ink);
+  font: 700 13px/1 var(--f-body);
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition:
+    background-color 0.15s,
+    color 0.15s,
+    transform 0.16s var(--ease-out),
+    box-shadow 0.16s var(--ease-out);
+}
+
+.account-btn:hover,
+.account-btn.is-active:not(.is-in) {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.account-btn.is-in {
+  border-color: var(--btn-edge);
+  background: var(--orange);
+  color: #0b2340;
+  box-shadow: 3px 3px 0 var(--ink);
+}
+
+.account-btn.is-in:hover {
+  transform: translate(-2px, -2px);
+  box-shadow: 5px 5px 0 var(--ink);
+}
+
+.account-btn-label {
+  max-inline-size: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .lang-btn {
   display: inline-flex;
   align-items: center;
@@ -694,6 +739,10 @@
   }
   .cart-btn-label,
   .brand-text small {
+    display: none;
+  }
+  /* Small screens reach the account through the burger menu instead. */
+  .account-btn {
     display: none;
   }
   .brand-mark {

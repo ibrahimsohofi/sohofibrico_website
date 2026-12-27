@@ -1,0 +1,75 @@
+/* Customer accounts: /connexion and /inscription pages plus the header account drawer.
+   Layout reuses the orders ticket (`.track-card`, `.orders-layout`, `.side-card`). */
+
+.auth-switch {
+  margin: 0;
+  padding-inline-start: 4px;
+  color: var(--ink-2);
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.auth-hello,
+.account-hello {
+  margin: 0;
+  font: 900 clamp(24px, 3.4vw, 34px) / 1 var(--f-display);
+  letter-spacing: 0.01em;
+  text-transform: uppercase;
+}
+
+.account-body .account-hello {
+  font-size: 32px;
+}
+
+.auth-facts,
+.account-facts {
+  display: grid;
+  margin: 0;
+  border-block-start: 1.5px solid var(--rule);
+}
+
+.auth-facts > div,
+.account-facts > div {
+  display: grid;
+  grid-template-columns: minmax(84px, auto) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 16px;
+  padding-block: 12px;
+  border-block-end: 1.5px dashed var(--line-strong);
+}
+
+.auth-facts dt,
+.account-facts dt {
+  margin: 0;
+  color: var(--ink-3);
+  font: 600 11px/1.2 var(--f-mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.auth-facts dd,
+.account-facts dd {
+  margin: 0;
+  color: var(--ink);
+  font: 600 15px/1.4 var(--f-body);
+  overflow-wrap: anywhere;
+}
+
+.account-body {
+  display: grid;
+  align-content: start;
+  gap: 18px;
+}
+
+[dir="rtl"] .auth-hello,
+[dir="rtl"] .account-hello {
+  letter-spacing: 0;
+}
+
+@media (max-width: 520px) {
+  .auth-facts > div,
+  .account-facts > div {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+}

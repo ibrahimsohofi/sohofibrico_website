@@ -34,10 +34,28 @@ export function CheckoutPanel() {
 }
 
 function CheckoutForm({ session }: { session: CheckoutSession }) {
-  const { t, lang, cart, setCart, settings, subtotal, deliveryFee, closeCheckout, completeOrder, productName, setCartOpen } =
-    useShop();
+  const {
+    t,
+    lang,
+    cart,
+    setCart,
+    settings,
+    subtotal,
+    deliveryFee,
+    closeCheckout,
+    completeOrder,
+    productName,
+    setCartOpen,
+    customer,
+  } = useShop();
   const [method, setMethod] = useState<Method>("delivery");
-  const [fields, setFields] = useState<Fields>(EMPTY);
+  // A signed-in shopper arrives with their contact details already filled in.
+  const [fields, setFields] = useState<Fields>(() => ({
+    ...EMPTY,
+    name: customer?.name || "",
+    email: customer?.email || "",
+    phone: customer?.phone || "",
+  }));
   const [showErrors, setShowErrors] = useState(false);
   const [busy, setBusy] = useState(false);
   const [orderError, setOrderError] = useState(session.error);

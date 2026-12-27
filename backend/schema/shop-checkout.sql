@@ -2,7 +2,8 @@
 -- Run this file inside the database configured by the storefront API's DB_NAME
 -- (the default is `products_manager`).
 --
--- This file creates only the three tables owned by the storefront checkout API.
+-- This file creates only the tables owned by the storefront API: the three checkout
+-- tables and `shop_customers` for customer accounts.
 -- Core `products`, `categories`, and `sales` tables are owned by Products Manager
 -- and are defined in the existing databases/products_manager.sql schema.
 -- Order item and reservation product_id values intentionally have no foreign key
@@ -64,4 +65,19 @@ CREATE TABLE IF NOT EXISTS shop_stock_reservations (
     INDEX idx_shop_reservations_expiry (status, expires_at),
     CONSTRAINT fk_shop_reservations_order
         FOREIGN KEY (order_id) REFERENCES shop_orders(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Customer accounts (storefront sign-up / sign-in). E-mails are stored lower-case and are
+-- unique under the case-insensitive collation. `token_version` is bumped on sign-out to
+-- revoke every bearer token previously issued to the account.
+CREATE TABLE IF NOT EXISTS shop_customers (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(160) NOT NULL,
+    email VARCHAR(190) NOT NULL,
+    phone VARCHAR(20) NULL,
+    password_hash VARCHAR(255) NOT NULL,
+    token_version INT NOT NULL DEFAULT 1,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_shop_customers_email (email)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

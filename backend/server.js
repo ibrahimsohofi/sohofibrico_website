@@ -4,6 +4,7 @@ const cors = require("cors");
 const mysql = require("mysql2/promise");
 const dotenv = require("dotenv");
 const {ensureShopTables, registerShopRoutes, expireShopReservations, EXPIRY_INTERVAL_MS} = require("./shop/shopRoutes");
+const {ensureAuthTables, registerAuthRoutes, SECRET_MIN} = require("./shop/authRoutes");
 
 // backend/.env is the API's own config (same file scripts/local-mysql.sh reads). The root .env
 // belongs to the Vite frontend and only holds public VITE_* values.
@@ -54,6 +55,10 @@ const pool = mysql.createPool({
 });
 
 registerShopRoutes(app, () => pool);
+registerAuthRoutes(app, () => pool);
+if (String(process.env.SHOP_AUTH_SECRET || "").trim().length < SECRET_MIN) {
+  console.warn(`SHOP_AUTH_SECRET is missing or shorter than ${SECRET_MIN} characters: customer accounts are disabled`);
+}
 
 app.get("/health", async (_req, res) => {
   try {
@@ -84,6 +89,7 @@ app.use((error, _req, res, _next) => {
 async function start() {
   await pool.query("SELECT 1");
   await ensureShopTables(pool);
+  await ensureAuthTables(pool);
   await expireShopReservations(pool);
   const expiryTimer = setInterval(() => {
     expireShopReservations(pool).catch((error) => console.error("Shop reservation expiry failed:", error.message));

@@ -28,7 +28,17 @@ export function NotFoundPage() {
   }, []);
 
   const quickLabel = (view: LinkView) =>
-    view === "orders" ? t.orders : view === "home" ? t.home : view === "catalog" ? t.catalogue : meta[view].title;
+    view === "orders"
+      ? t.orders
+      : view === "home"
+        ? t.home
+        : view === "catalog"
+          ? t.catalogue
+          : view === "login"
+            ? t.loginNav
+            : view === "signup"
+              ? t.signupNav
+              : meta[view].title;
 
   return (
     <section className="info-page nf-page">

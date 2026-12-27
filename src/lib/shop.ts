@@ -71,6 +71,18 @@ export type ServerQuote = {
   delivery_fee: number;
   total: number;
 };
+/** Signed-in shopper returned by the account API (never includes credentials). */
+export type Customer = {
+  id: number;
+  name: string;
+  email: string;
+  phone: string | null;
+  created_at?: string | null;
+};
+export const isCustomer = (value: unknown): value is Customer => {
+  const row = value as Customer | null;
+  return Boolean(row) && typeof row === "object" && Number.isSafeInteger(row?.id) && typeof row?.name === "string" && typeof row?.email === "string";
+};
 
 export const API = (import.meta.env.VITE_SHOP_API_URL || "").replace(/\/$/, "");
 export const WHATSAPP = import.meta.env.VITE_SHOP_WHATSAPP || "";
@@ -175,6 +187,8 @@ export const STORAGE_KEYS = {
   orders: "sohofi-shop-orders",
   attempt: "sohofi-checkout-attempt",
   viewed: "sohofi-recently-viewed",
+  auth: "sohofi-auth-token",
+  customer: "sohofi-auth-customer",
 } as const;
 
 /* ---------- search ---------- */
@@ -228,18 +242,25 @@ export const PAGE_PATHS = {
   returns: "/retours-garantie",
 } as const;
 export type InfoView = keyof typeof PAGE_PATHS;
-export type View = "home" | "catalog" | "product" | "orders" | InfoView | "notFound";
+/** Customer account pages, also one fixed French slug each. */
+export const AUTH_PATHS = { login: "/connexion", signup: "/inscription" } as const;
+export type AuthView = keyof typeof AUTH_PATHS;
+export type View = "home" | "catalog" | "product" | "orders" | AuthView | InfoView | "notFound";
 const INFO_BY_PATH = new Map<string, InfoView>(
   Object.entries(PAGE_PATHS).map(([view, path]) => [path, view as InfoView]),
 );
+const AUTH_BY_PATH = new Map<string, AuthView>(
+  Object.entries(AUTH_PATHS).map(([view, path]) => [path, view as AuthView]),
+);
 export const isInfoView = (view: View): view is InfoView => view in PAGE_PATHS;
+export const isAuthView = (view: View): view is AuthView => view in AUTH_PATHS;
 export const viewFromPath = (rawPath: string): View => {
   const path = rawPath.replace(/\/+$/, "").toLowerCase() || "/";
   if (path === "/" || path === "/index.html") return "home";
   if (path.startsWith("/produit/")) return "product";
   if (path === "/commandes" || path.startsWith("/commandes/")) return "orders";
   if (path === "/catalogue" || path.startsWith("/catalogue/")) return "catalog";
-  return INFO_BY_PATH.get(path) ?? "notFound";
+  return AUTH_BY_PATH.get(path) ?? INFO_BY_PATH.get(path) ?? "notFound";
 };
 export const ORDER_STEPS = ["pending", "confirmed", "shipped", "delivered"] as const;
 export type OrderStatus = (typeof ORDER_STEPS)[number] | "cancelled";

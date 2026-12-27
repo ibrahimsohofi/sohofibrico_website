@@ -9,6 +9,7 @@ French/Arabic RTL customer storefront, separate from the internal manager interf
 - Product detail pages with quantity selection, related products, cart actions, and an optional WhatsApp product link.
 - Persistent local cart, cash-on-delivery checkout for delivery or pickup, server-verified price/stock totals, and order confirmation.
 - Order-status lookup using the order number and customer phone; recent order numbers are kept in this browser only.
+- Customer accounts: sign-in and sign-up pages (`/connexion`, `/inscription`), a persistent session, an account drawer in the header with sign-out, and checkout prefilled from the signed-in profile.
 - French and Arabic language switch, RTL layout, mobile styling, light and system-dark themes.
 
 ## Local use
@@ -45,7 +46,13 @@ npm install
 npm run dev
 ```
 
-It reads the existing product/category tables from the configured database (default schema `products_manager`) and provisions `shop_orders`, `shop_order_items`, and `shop_stock_reservations`. The same three-table DDL is available in [`backend/schema/shop-checkout.sql`](backend/schema/shop-checkout.sql) for manual schema setup; it does not create the Products Manager `products`, `categories`, or `sales` tables. It exposes `GET /health`, `GET /api/shop/catalog`, `POST /api/shop/orders`, and `GET /api/shop/orders/:orderNumber?phone=...`. Configure `SHOP_ALLOWED_ORIGINS` with the storefront origin(s); set `SHOP_UPLOADS_DIR` if product images are not in the default manager upload folder. Keep database credentials only in the API service environment.
+It reads the existing product/category tables from the configured database (default schema `products_manager`) and provisions `shop_orders`, `shop_order_items`, `shop_stock_reservations`, and `shop_customers`. The same DDL is available in [`backend/schema/shop-checkout.sql`](backend/schema/shop-checkout.sql) for manual schema setup; it does not create the Products Manager `products`, `categories`, or `sales` tables. It exposes `GET /health`, `GET /api/shop/catalog`, `POST /api/shop/orders`, `GET /api/shop/orders/:orderNumber?phone=...`, `POST /api/shop/auth/signup`, `POST /api/shop/auth/login`, `GET /api/shop/auth/me`, and `POST /api/shop/auth/logout`. Configure `SHOP_ALLOWED_ORIGINS` with the storefront origin(s); set `SHOP_UPLOADS_DIR` if product images are not in the default manager upload folder. Keep database credentials only in the API service environment.
+
+### Customer accounts
+
+Sign-up and sign-in use the primitives in [`backend/shop/authCore.js`](backend/shop/authCore.js): scrypt password hashes and HMAC-SHA256 bearer tokens (30-day lifetime). Configure `SHOP_AUTH_SECRET` (at least 32 characters, e.g. `openssl rand -hex 32`) in `backend/.env`; without it the `/api/shop/auth/*` routes answer `503` and the storefront pages show an offline notice with the submit button disabled.
+
+The API returns `{success, token, user}` on sign-up (`201`) and sign-in; `user` never includes the password hash. E-mails are stored lower-case and unique. Sign-in attempts are rate limited per IP and e-mail (10 per 10 minutes, cleared on success); sign-up allows 7 per IP per 10 minutes. `GET /api/shop/auth/me` validates the bearer token against the account's `token_version`; `POST /api/shop/auth/logout` bumps that version, which revokes every token issued to the account before the sign-out, so signing out on one device signs the account out everywhere. The storefront keeps the token in browser storage and drops it as soon as the API reports it as invalid.
 
 ### COD stock reservations
 
@@ -58,6 +65,8 @@ The staff workflow is still incomplete. There is no online-order queue or order-
 ### MySQL checkout integration and concurrency tests
 
 The opt-in `backend/test/shopRoutes.mysql.test.js` suite runs the Express checkout routes against InnoDB tables. It checks authoritative catalogue refresh, order and reservation creation, idempotent replay, quote-change rejection, two simultaneous reservations for the last unit, and transaction rollback after an injected hold-write failure. MariaDB is usable as a local MySQL-compatible test engine; production MySQL 8 behavior still needs its own verification.
+
+`backend/test/authRoutes.test.js` runs with the default `npm test` (no database needed): it drives the account routes against an in-memory pool and covers validation, password hashing, duplicate e-mails, wrong-password parity, token tampering, sign-out revocation, login rate limiting, and the `503` behaviour without `SHOP_AUTH_SECRET`.
 
 Create a disposable database named exactly `sohofi_checkout_test`, grant a test-only account access to that schema, then run this from `storefront/backend`:
 

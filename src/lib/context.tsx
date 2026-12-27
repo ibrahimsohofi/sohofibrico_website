@@ -12,15 +12,19 @@ import { type Dict, type Lang, dictionaries } from "./i18n";
 import { buildSearchIndex } from "./search";
 import {
   API,
+  AUTH_PATHS,
   type CartLine,
   type Catalog,
   type Category,
+  type Customer,
   type Order,
   PAGE_PATHS,
   type Product,
   STORAGE_KEYS,
   type View,
   fill,
+  isAuthView,
+  isCustomer,
   isInfoView,
   isNumberArray,
   isStringArray,
@@ -30,6 +34,7 @@ import {
   store,
   stored,
   storedJson,
+  unstore,
   viewFromPath,
 } from "./shop";
 import { reconcileCart } from "./shopBrowserState.mjs";
@@ -168,11 +173,13 @@ function useShopState() {
           ? `/catalogue${filtersToSearch(filtersRef.current)}`
           : next === "orders"
             ? "/commandes"
-            : isInfoView(next)
-              ? PAGE_PATHS[next]
-              : next === "notFound"
-                ? `${location.pathname}${location.search}`
-                : "/";
+            : isAuthView(next)
+              ? AUTH_PATHS[next]
+              : isInfoView(next)
+                ? PAGE_PATHS[next]
+                : next === "notFound"
+                  ? `${location.pathname}${location.search}`
+                  : "/";
     if (`${location.pathname}${location.search}` !== url) history.pushState({}, "", url);
     setView(next);
     setProductId(next === "product" ? (id ?? null) : null);
@@ -347,6 +354,101 @@ function useShopState() {
     setSuccessOrder(order);
   };
 
+  /* customer account (sign-up / sign-in) */
+  const [customer, setCustomer] = useState<Customer | null>(() =>
+    API ? storedJson(STORAGE_KEYS.customer, null, isCustomer) : null,
+  );
+  const [authToken, setAuthToken] = useState<string>(() => (API ? stored(STORAGE_KEYS.auth) || "" : ""));
+  const dropAuth = useCallback(() => {
+    setCustomer(null);
+    setAuthToken("");
+    unstore(STORAGE_KEYS.auth);
+    unstore(STORAGE_KEYS.customer);
+  }, []);
+  const keepAuth = useCallback((token: string, user: Customer) => {
+    setAuthToken(token);
+    setCustomer(user);
+    store(STORAGE_KEYS.auth, token);
+    store(STORAGE_KEYS.customer, JSON.stringify(user));
+  }, []);
+  // A stored token is only a hint: ask the API who it belongs to, and drop it once revoked.
+  useEffect(() => {
+    if (!authToken || !API) return;
+    let alive = true;
+    fetch(`${API}/api/shop/auth/me`, { headers: { Authorization: `Bearer ${authToken}` } })
+      .then(async (res) => {
+        if (!alive) return;
+        if (res.status === 401 || res.status === 403 || res.status === 503) {
+          dropAuth();
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (alive && res.ok && data.success && isCustomer(data.user)) {
+          setCustomer(data.user);
+          store(STORAGE_KEYS.customer, JSON.stringify(data.user));
+        }
+      })
+      .catch(() => {
+        /* API unreachable: keep the cached session until it answers again */
+      });
+    return () => {
+      alive = false;
+    };
+  }, [authToken, dropAuth]);
+
+  /** POST/GET to the account API; network and error responses become thrown Errors with shop copy. */
+  const authRequest = async (path: string, body?: Record<string, unknown>, token = "") => {
+    if (!API) throw new Error(t.authOffline);
+    let res: Response;
+    try {
+      res = await fetch(`${API}/api/shop/auth/${path}`, {
+        method: body ? "POST" : "GET",
+        headers: {
+          ...(body ? { "Content-Type": "application/json" } : {}),
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+    } catch {
+      throw new Error(t.errNetwork);
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success) {
+      if (res.status === 429) throw new Error(t.authTooMany);
+      if (res.status === 503) throw new Error(t.authOffline);
+      if (res.status === 409) throw new Error(t.authEmailTaken);
+      if (res.status === 401) throw new Error(t.authBadCredentials);
+      throw new Error(data.error || t.errNetwork);
+    }
+    return data;
+  };
+  const signup = async (input: { name: string; email: string; phone?: string; password: string }) => {
+    const data = await authRequest("signup", input);
+    if (!isCustomer(data.user) || typeof data.token !== "string") throw new Error(t.errNetwork);
+    keepAuth(data.token, data.user);
+    return data.user;
+  };
+  const login = async (input: { email: string; password: string }) => {
+    const data = await authRequest("login", input);
+    if (!isCustomer(data.user) || typeof data.token !== "string") throw new Error(t.errNetwork);
+    keepAuth(data.token, data.user);
+    return data.user;
+  };
+  /** Local sign-out first (so the UI never waits on the network); the API then revokes old tokens. */
+  const logout = async () => {
+    const token = authToken;
+    dropAuth();
+    if (!token || !API) return;
+    try {
+      await fetch(`${API}/api/shop/auth/logout`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+    } catch {
+      /* already signed out locally; the token simply expires on its own */
+    }
+  };
+
   /* recently viewed */
   const [viewed, setViewed] = useState<number[]>(() => storedJson(STORAGE_KEYS.viewed, [], isNumberArray));
   useEffect(() => {
@@ -409,6 +511,10 @@ function useShopState() {
     setSuccessOrder,
     viewed,
     markViewed,
+    customer,
+    signup,
+    login,
+    logout,
   };
 }
 

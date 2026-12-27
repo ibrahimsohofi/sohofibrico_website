@@ -9,6 +9,7 @@
 
 ## Done
 - Frontend redesign: thin `App.tsx` shell, all components, Home / Catalog / Product / Orders pages
+- Customer accounts: `/connexion` + `/inscription` (`pages/Auth.tsx`), header account button + drawer, checkout prefilled from the session (`lib/context.tsx` customer state, `styles/auth.css`); backend `shop/authRoutes.js` (scrypt + HMAC tokens from `authCore.js`), `shop_customers` table, `backend/test/authRoutes.test.js`
 - Accessibility lint fixes
 - Stylesheets: `index.css` + `styles/chrome.css`, `commerce.css`, `pages.css`, `rtl.css`
 - Cleanup: unused shadcn components and 60 unused packages removed; Tailwind kept for preflight + `sr-only`
@@ -16,7 +17,7 @@
 
 ## Setup (fresh clone)
 - [x] `bun install` at the root (backend/ not installed yet, not needed for static mode)
-- [ ] Recreate `backend/.env` from `backend/.env.example` (DB credentials, `SHOP_STAFF_SECRET`, checkout rules)
+- [ ] Recreate `backend/.env` from `backend/.env.example` (DB credentials, `SHOP_STAFF_SECRET`, checkout rules, `SHOP_AUTH_SECRET` 32+ chars for customer accounts)
 - [x] Start the dev server on port 5176 (static catalogue mode, `public/catalog.json`)
 
 ## In progress: Missing pages (MISSING_FEATURES.md section 4)
